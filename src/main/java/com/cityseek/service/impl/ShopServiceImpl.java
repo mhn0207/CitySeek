@@ -1,6 +1,6 @@
 package com.cityseek.service.impl;
 
-import cn.hutool.core.util.StrUtil;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.cityseek.dto.Result;
@@ -11,6 +11,8 @@ import com.cityseek.exception.ResourceNotFoundException;
 import com.cityseek.mapper.ShopMapper;
 import com.cityseek.service.IShopService;
 import com.cityseek.shop.ShopChangedEvent;
+import com.cityseek.shop.ShopGeoReconciliationService;
+import com.cityseek.shop.ShopGeoWriteLock;
 import com.cityseek.utils.CacheClient;
 import com.cityseek.utils.SystemConstants;
 import org.springframework.context.ApplicationEventPublisher;
@@ -19,7 +21,6 @@ import org.springframework.data.redis.connection.RedisGeoCommands;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.domain.geo.GeoReference;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -35,30 +36,40 @@ import static com.cityseek.utils.RedisConstants.SHOP_GEO_KEY;
 @Service
 public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IShopService {
 
+    private static final int MAX_GEO_CANDIDATES = 4096;
     private final StringRedisTemplate redisTemplate;
     private final CacheClient cacheClient;
     private final ApplicationEventPublisher eventPublisher;
+    private final ShopGeoWriteLock geoWriteLock;
+    private final ShopGeoReconciliationService geoReconciliation;
 
     public ShopServiceImpl(
             StringRedisTemplate redisTemplate,
             CacheClient cacheClient,
-            ApplicationEventPublisher eventPublisher) {
+            ApplicationEventPublisher eventPublisher,
+            ShopGeoWriteLock geoWriteLock,
+            ShopGeoReconciliationService geoReconciliation) {
         this.redisTemplate = redisTemplate;
         this.cacheClient = cacheClient;
         this.eventPublisher = eventPublisher;
+        this.geoWriteLock = geoWriteLock;
+        this.geoReconciliation = geoReconciliation;
     }
 
     @Override
     public Result queryById(Long id) {
-        Shop shop = cacheClient.queryWithPassThrough(
+        Shop shop = cacheClient.queryWithMutex(
                 CACHE_SHOP_KEY, id, Shop.class, this::getById,
                 CACHE_SHOP_TTL, TimeUnit.MINUTES);
         return shop == null ? Result.fail("店铺不存在！") : Result.ok(shop);
     }
 
     @Override
-    @Transactional
     public Result create(ShopCreateRequest request) {
+        return geoWriteLock.writeShop(() -> createShop(request));
+    }
+
+    private Result createShop(ShopCreateRequest request) {
         Shop shop = new Shop()
                 .setName(request.getName().trim())
                 .setTypeId(request.getTypeId())
@@ -75,13 +86,16 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
         if (!save(shop)) {
             throw new IllegalStateException("店铺保存失败");
         }
-        eventPublisher.publishEvent(new ShopChangedEvent(null, copyShop(shop)));
+        eventPublisher.publishEvent(new ShopChangedEvent(null, copyShop(shop), geoReconciliation.beginChange()));
         return Result.ok(shop.getId());
     }
 
     @Override
-    @Transactional
     public Result update(ShopUpdateRequest request) {
+        return geoWriteLock.writeShop(() -> updateShop(request));
+    }
+
+    private Result updateShop(ShopUpdateRequest request) {
         Shop before = getById(request.getId());
         if (before == null) {
             throw new ResourceNotFoundException("店铺不存在");
@@ -121,28 +135,49 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
         if (after == null) {
             throw new IllegalStateException("店铺更新后无法读取");
         }
-        eventPublisher.publishEvent(new ShopChangedEvent(copyShop(before), copyShop(after)));
+        eventPublisher.publishEvent(new ShopChangedEvent(copyShop(before), copyShop(after), geoReconciliation.beginChange()));
         return Result.ok();
     }
 
     @Override
-    public Result queryShopByType(Integer typeId, Integer current, Double x, Double y) {
+    public Result queryShopByType(Integer typeId, Integer current, Double x, Double y, String sortBy) {
         if (typeId == null || current == null || current < 1) {
             return Result.fail("分页参数不合法");
         }
-        if (x == null || y == null) {
-            Page<Shop> page = query().eq("type_id", typeId)
-                    .page(new Page<>(current, SystemConstants.DEFAULT_PAGE_SIZE));
-            return Result.ok(page.getRecords());
+        boolean distanceOrder = sortBy == null || sortBy.isEmpty() || "distance".equals(sortBy);
+        if (!distanceOrder && !"comments".equals(sortBy) && !"score".equals(sortBy)) {
+            return Result.fail("排序方式不合法");
         }
-
-        int from = (current - 1) * SystemConstants.DEFAULT_PAGE_SIZE;
-        int end = current * SystemConstants.DEFAULT_PAGE_SIZE;
+        QueryWrapper<Shop> filter = new QueryWrapper<Shop>().eq("type_id", typeId);
+        if (!distanceOrder) {
+            filter.orderByDesc(sortBy);
+        }
+        filter.orderByAsc("id");
+        Page<Shop> page = new Page<>(current, SystemConstants.DEFAULT_PAGE_SIZE, false);
+        if (x == null || y == null) {
+            return Result.ok(baseMapper.selectPage(page, filter).getRecords());
+        }
+        if (!Double.isFinite(x) || !Double.isFinite(y) || Math.abs(x) > 180 || Math.abs(y) > 85.05112878) {
+            return Result.fail("坐标超出附近检索支持范围");
+        }
+        long from = (current.longValue() - 1) * SystemConstants.DEFAULT_PAGE_SIZE;
+        if (!distanceOrder) {
+            return Result.ok(baseMapper.selectNearbyPage(typeId, x, y, sortBy, SystemConstants.DEFAULT_PAGE_SIZE, from));
+        }
+        geoReconciliation.initializeIfNeeded();
+        String geoKey = SHOP_GEO_KEY + typeId;
+        long end = from + SystemConstants.DEFAULT_PAGE_SIZE;
+        // GEOSEARCH returns a prefix. Keep the usual pages on Redis even for a large category.
+        if (end > MAX_GEO_CANDIDATES) {
+            return Result.ok(baseMapper.selectNearbyPage(typeId, x, y, "distance", SystemConstants.DEFAULT_PAGE_SIZE, from));
+        }
+        var args = RedisGeoCommands.GeoSearchCommandArgs.newGeoSearchArgs().includeDistance()
+                .sortAscending().limit(end);
         var results = redisTemplate.opsForGeo().search(
-                SHOP_GEO_KEY + typeId,
+                geoKey,
                 GeoReference.fromCoordinate(x, y),
                 new Distance(5000),
-                RedisGeoCommands.GeoSearchCommandArgs.newGeoSearchArgs().includeDistance().limit(end));
+                args);
         if (results == null || results.getContent().size() <= from) {
             return Result.ok(Collections.emptyList());
         }
@@ -154,9 +189,9 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
             ids.add(Long.valueOf(shopId));
             distanceMap.put(shopId, result.getDistance());
         });
-        String idList = StrUtil.join(",", ids);
-        List<Shop> shops = query().in("id", ids)
-                .last("ORDER BY FIELD(id," + idList + ")").list();
+        Map<Long, Shop> byId = new HashMap<>();
+        baseMapper.selectList(filter.in("id", ids)).forEach(shop -> byId.put(shop.getId(), shop));
+        List<Shop> shops = ids.stream().map(byId::get).filter(java.util.Objects::nonNull).toList();
         shops.forEach(shop -> shop.setDistance(distanceMap.get(shop.getId().toString()).getValue()));
         return Result.ok(shops);
     }

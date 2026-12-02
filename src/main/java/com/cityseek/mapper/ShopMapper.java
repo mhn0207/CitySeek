@@ -2,6 +2,10 @@ package com.cityseek.mapper;
 
 import com.cityseek.entity.Shop;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
+
+import java.util.List;
 
 /**
  * <p>
@@ -12,4 +16,21 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
  */
 public interface ShopMapper extends BaseMapper<Shop> {
 
+    // Keep distance in metres, using the same spherical radius as the Redis GEO index.
+    @Select("""
+            SELECT s.*, ST_Distance_Sphere(
+                POINT(IF(s.x = -180, 180, s.x), s.y),
+                POINT(IF(#{x} = -180, 180, #{x}), #{y}), 6372797.560856) AS distance
+            FROM tb_shop s
+            WHERE s.type_id = #{typeId} AND s.x BETWEEN -180 AND 180
+              AND s.y BETWEEN GREATEST(-85.05112878, #{y} - 0.046) AND LEAST(85.05112878, #{y} + 0.046)
+            HAVING distance <= 5000
+            ORDER BY CASE WHEN #{sort} = 'score' THEN s.score END DESC,
+                     CASE WHEN #{sort} = 'comments' THEN s.comments END DESC,
+                     CASE WHEN #{sort} = 'distance' THEN distance END ASC,
+                     s.id ASC
+            LIMIT #{limit} OFFSET #{offset}
+            """)
+    List<Shop> selectNearbyPage(@Param("typeId") int typeId, @Param("x") double x, @Param("y") double y,
+                                @Param("sort") String sort, @Param("limit") int limit, @Param("offset") long offset);
 }

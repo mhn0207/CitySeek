@@ -14,5 +14,9 @@ public interface IShopService extends IService<Shop> {
 
     Result update(ShopUpdateRequest request);
 
-    Result queryShopByType(Integer typeId, Integer current, Double x, Double y);
+    default Result queryShopByType(Integer typeId, Integer current, Double x, Double y) {
+        return queryShopByType(typeId, current, x, y, "");
+    }
+
+    Result queryShopByType(Integer typeId, Integer current, Double x, Double y, String sortBy);
 }

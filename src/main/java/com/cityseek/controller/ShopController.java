@@ -64,8 +64,9 @@ public class ShopController {
             @RequestParam("typeId") Integer typeId,
             @RequestParam(value = "current", defaultValue = "1") Integer current,
             @RequestParam(value = "x", required = false) Double x,
-            @RequestParam(value = "y", required = false) Double y) {
-        return shopService.queryShopByType(typeId, current, x, y);
+            @RequestParam(value = "y", required = false) Double y,
+            @RequestParam(value = "sortBy", defaultValue = "") String sortBy) {
+        return shopService.queryShopByType(typeId, current, x, y, sortBy);
     }
 
     @GetMapping("/of/name")

@@ -53,7 +53,7 @@
         <div class="shop-title shop-item">{{s.name}}</div>
         <div class="shop-rate shop-item" >
           <el-rate
-              disabled v-model="s.score/10"
+              disabled :value="s.score/10"
               text-color="#F63"
               show-score
           ></el-rate>
@@ -83,7 +83,9 @@
     el: "#app",
     data: {
       util,
-      isReachBottom: false,
+      loading: false,
+      exhausted: false,
+      requestVersion: 0,
       types: [], // 类型列表
       shops: [], // 商店列表
       typeName: "",
@@ -116,26 +118,37 @@
           })
       },
       queryShops() {
+        if (this.loading || this.exhausted) return;
+        this.loading = true;
+        const version = this.requestVersion;
+        const params = {...this.params};
         axios.get("/shop/of/type", {
-            params: this.params
+            params
           })
           .then(({data}) => {
-            if (!data) {
-              return
-            }
+            if (version !== this.requestVersion) return;
             data.forEach(s => s.images = s.images.split(',')[0]);
-            this.shops = this.shops.concat(data);
+            this.shops = params.current === 1 ? data : this.shops.concat(data);
+            this.exhausted = data.length === 0;
+            this.params.current++;
           })
           .catch(err => {
-            console.log(err);
-            this.$message.error(err)
+            if (version === this.requestVersion) this.$message.error(err);
           })
+          .finally(() => {
+            if (version === this.requestVersion) this.loading = false;
+          });
       },
       handleCommand(t) {
         location.href = "/shop-list.html?type="+t.id+"&name="+t.name;
       },
       sortAndQuery(sortBy) {
+        this.requestVersion++;
         this.params.sortBy = sortBy;
+        this.params.current = 1;
+        this.shops = [];
+        this.exhausted = false;
+        this.loading = false;
         this.queryShops();
       },
       goBack() {
@@ -148,14 +161,7 @@
         let scrollTop = e.target.scrollTop;
         let offsetHeight = e.target.offsetHeight;
         let scrollHeight = e.target.scrollHeight;
-        if(scrollTop + offsetHeight + 1 > scrollHeight && !this.isReachBottom){
-          this.isReachBottom = true
-          console.log("触底")
-          this.params.current++
-          this.queryShops(this.params.current, 5);
-        }else{
-          this.isReachBottom = false
-        }
+        if (scrollTop + offsetHeight + 1 >= scrollHeight) this.queryShops();
       },
     }
   })

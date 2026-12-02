@@ -4,6 +4,8 @@ import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -34,6 +36,7 @@ public class CacheClient {
     }
 
     private final StringRedisTemplate stringRedisTemplate;
+    private final RedissonClient redisson;
     private final AtomicInteger threadNumber = new AtomicInteger();
     private final ExecutorService cacheRebuildExecutor = Executors.newFixedThreadPool(4, task -> {
         Thread thread = new Thread(task, "cache-rebuild-" + threadNumber.incrementAndGet());
@@ -41,8 +44,9 @@ public class CacheClient {
         return thread;
     });
 
-    public CacheClient(StringRedisTemplate stringRedisTemplate) {
+    public CacheClient(StringRedisTemplate stringRedisTemplate, RedissonClient redisson) {
         this.stringRedisTemplate = stringRedisTemplate;
+        this.redisson = redisson;
     }
 
     @PreDestroy
@@ -120,39 +124,27 @@ public class CacheClient {
             String keyPrefix, ID id, Class<R> type, Function<ID, R> dbFallback,
             Long time, TimeUnit unit) {
         String key = keyPrefix + id;
-        while (true) {
-            String json = stringRedisTemplate.opsForValue().get(key);
-            if (StrUtil.isNotBlank(json)) {
-                return JSONUtil.toBean(json, type);
-            }
-            if (json != null) {
-                return null;
-            }
+        String cached = stringRedisTemplate.opsForValue().get(key);
+        if (cached != null) {
+            return StrUtil.isBlank(cached) ? null : JSONUtil.toBean(cached, type);
+        }
+        RLock lock = redisson.getLock("lock:fill:" + key);
+        lock.lock();
+        try {
+            return queryWithPassThrough(keyPrefix, id, type, dbFallback, time, unit);
+        } finally {
+            lock.unlock();
+        }
+    }
 
-            String lockKey = LOCK_SHOP_KEY + id;
-            String lockToken = tryLock(lockKey);
-            if (lockToken == null) {
-                sleepBeforeRetry();
-                continue;
-            }
-            try {
-                String latest = stringRedisTemplate.opsForValue().get(key);
-                if (StrUtil.isNotBlank(latest)) {
-                    return JSONUtil.toBean(latest, type);
-                }
-                if (latest != null) {
-                    return null;
-                }
-                R result = dbFallback.apply(id);
-                if (result == null) {
-                    stringRedisTemplate.opsForValue().set(key, "", CACHE_NULL_TTL, TimeUnit.MINUTES);
-                    return null;
-                }
-                set(key, result, time, unit);
-                return result;
-            } finally {
-                unlock(lockKey, lockToken);
-            }
+    public void invalidate(String key) {
+        // An older database read must finish its cache fill before a committed edit evicts it.
+        RLock lock = redisson.getLock("lock:fill:" + key);
+        lock.lock();
+        try {
+            stringRedisTemplate.delete(key);
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -167,12 +159,4 @@ public class CacheClient {
         stringRedisTemplate.execute(UNLOCK_SCRIPT, Collections.singletonList(key), token);
     }
 
-    private void sleepBeforeRetry() {
-        try {
-            TimeUnit.MILLISECONDS.sleep(50);
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("缓存查询被中断", exception);
-        }
-    }
 }
