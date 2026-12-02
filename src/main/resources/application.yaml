@@ -50,6 +50,10 @@ logging:
   level:
     com.cityseek: ${APP_LOG_LEVEL:info}
 app:
+  login-code:
+    mode: ${LOGIN_CODE_MODE:disabled}
+    webhook-url: ${LOGIN_CODE_WEBHOOK_URL:}
+    webhook-token: ${LOGIN_CODE_WEBHOOK_TOKEN:}
   upload-dir: ${IMAGE_UPLOAD_DIR:./data/images}
   redis:
     initialize-cache: ${REDIS_INITIALIZE_CACHE:true}

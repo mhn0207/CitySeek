@@ -1,6 +1,10 @@
 package com.cityseek.integration;
 
+import com.cityseek.dto.LoginFormDTO;
+import com.cityseek.dto.Result;
 import com.cityseek.security.UserRole;
+import com.cityseek.service.IUserService;
+import com.cityseek.service.LoginCodeSender;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -8,6 +12,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.net.URI;
@@ -18,10 +23,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
-import static com.cityseek.utils.RedisConstants.LOGIN_USER_KEY;
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static com.cityseek.utils.RedisConstants.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "app.login-code.mode=local")
 @Testcontainers(disabledWithoutDocker = true)
 class AuthorizationIntegrationTest extends ContainerIntegrationTest {
 
@@ -33,6 +40,32 @@ class AuthorizationIntegrationTest extends ContainerIntegrationTest {
     private JdbcTemplate jdbcTemplate;
     @Autowired
     private ObjectMapper objectMapper;
+    @Autowired
+    private IUserService userService;
+    @MockitoSpyBean
+    private LoginCodeSender loginCodeSender;
+
+    @Test
+    void failedDeliveryRevokesOnlyTheIssueAndAllowsRetryThenSingleUseLogin() {
+        String phone = "13800138000";
+        doReturn(false).doCallRealMethod().when(loginCodeSender).send(anyString(), anyString());
+        assertFalse(userService.sendCode(phone).getSuccess());
+        assertFalse(redisTemplate.hasKey(LOGIN_CODE_KEY + phone));
+        assertFalse(redisTemplate.hasKey(LOGIN_CODE_COOLDOWN_KEY + phone));
+
+        Result sent = userService.sendCode(phone);
+        assertTrue(sent.getSuccess());
+        assertNull(sent.getData());
+        String code = redisTemplate.opsForValue().get(LOGIN_CODE_KEY + phone);
+        assertNotNull(code);
+        assertTrue(code.matches("[0-9]{6}"));
+        assertFalse(userService.sendCode(phone).getSuccess());
+        LoginFormDTO form = new LoginFormDTO();
+        form.setPhone(phone);
+        form.setCode(code);
+        assertTrue(userService.login(form).getSuccess());
+        assertFalse(userService.login(form).getSuccess());
+    }
 
     @Test
     void onlyAdministratorCanCreateShop() throws Exception {

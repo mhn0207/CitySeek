@@ -137,6 +137,8 @@ sequenceDiagram
 
 环境要求：Docker Engine 24+、Docker Compose v2。
 
+复制 `.env.example` 后可以直接启动并以游客浏览。需要体验登录时，启动前按[手机验证码登录](#手机验证码登录)选择本机演示或短信网关。
+
 ```bash
 git clone https://github.com/mhn0207/CitySeek.git
 cd CitySeek
@@ -197,15 +199,22 @@ mvn spring-boot:run
 
 </details>
 
-### 获取本地验证码
+### 手机验证码登录
 
-项目未接入真实短信平台。开发环境可将 `.env` 中的日志级别改为：
+默认配置 `LOGIN_CODE_MODE=disabled` 会在请求验证码时提示渠道尚未配置。本机演示可在 `.env` 设置以下值，并执行 `docker compose up -d --build app web`。
 
 ```dotenv
-APP_LOG_LEVEL=debug
+LOGIN_CODE_MODE=local
+WEB_BIND_ADDRESS=127.0.0.1
 ```
 
-请求验证码后，通过 `docker compose logs app` 查看验证码。生产环境必须接入真实短信服务，并禁止在日志中输出验证码。
+在登录页面输入测试手机号 `13800138000` 并点击“发送验证码”，然后在项目目录执行以下命令读取六位验证码。此示例使用默认 Redis 数据库 0，更换 `REDIS_DATABASE` 后请同步修改 `-n` 的值。验证码有效期为两分钟。
+
+```sh
+docker compose exec redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli -n 0 --raw GET login:code:13800138000'
+```
+
+实际发送短信时，部署方需提供可调用短信服务商的网关。在 `.env` 中将 `LOGIN_CODE_MODE` 设为 `webhook`，配置 `LOGIN_CODE_WEBHOOK_URL` 和 `LOGIN_CODE_WEBHOOK_TOKEN` 并重新创建应用容器。CitySeek 通过 HTTPS POST 提交 JSON `{"phone":"13800138000","code":"123456"}`，请求携带 `Authorization: Bearer <token>`。网关校验令牌、受理短信后返回 2xx。连接超时三秒，响应超时五秒，重定向也按失败处理。发送失败会撤销该次验证码，用户可重新请求。网关需保护令牌与短信内容，并避免将验证码写入日志。
 
 ## 配置说明
 
@@ -218,6 +227,8 @@ APP_LOG_LEVEL=debug
 | `DB_USERNAME` / `DB_PASSWORD` | `root` / 空 | MySQL 凭据 |
 | `REDIS_HOST` / `REDIS_PORT` | `127.0.0.1` / `6379` | Redis 地址 |
 | `REDIS_PASSWORD` | 空 | Redis 密码 |
+| `LOGIN_CODE_MODE` | `disabled` | 设为 `local` 启用本机演示，设为 `webhook` 向短信网关投递 |
+| `LOGIN_CODE_WEBHOOK_URL` / `LOGIN_CODE_WEBHOOK_TOKEN` | 空 | 使用 webhook 时必填的 HTTPS 地址和 Bearer 令牌 |
 | `IMAGE_UPLOAD_DIR` | `./data/images` | 图片存储目录 |
 | `REDIS_STREAM_CONSUMER` | `cityseek-consumer` | Stream 消费者名称前缀，每个应用实例须使用唯一前缀 |
 | `REDIS_STREAM_CONSUMER_CONCURRENCY` | `4` | 每个应用实例的订单消费者数量 |
@@ -380,7 +391,7 @@ CitySeek/
 
 ## 已知边界
 
-- 验证码目前仅写入开发日志，未接入真实短信服务；
+- 生产短信投递需部署方配置 HTTPS 网关及其短信服务商账户；
 - 前端为 Vue 2 静态页面，适合演示与联调，尚未迁移到现代构建工具链；
 - 图片默认存储在本地目录，生产环境建议替换为对象存储；
 - 主订单 Stream 不自动裁剪，生产部署需要根据 Pending/ACK 水位制定安全清理策略；

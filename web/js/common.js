@@ -25,6 +25,13 @@ axios.interceptors.response.use(function (response) {
   console.log(error)
   const response = error && error.response;
   if(response && response.status === 401){
+    const config = error.config || {};
+    if (config.optionalAuth) {
+      if (config.headers && config.headers.authorization === sessionStorage.getItem("token")) {
+        sessionStorage.removeItem("token");
+      }
+      return Promise.reject("请先登录");
+    }
     // 未登录，跳转
     setTimeout(() => {
       location.href = "/login.html"
