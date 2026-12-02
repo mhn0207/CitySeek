@@ -8,4 +8,8 @@ redis.call(
         'error', '',
         'updatedAt', ARGV[4]
 )
-return redis.call('expire', KEYS[1], tonumber(ARGV[5]))
+local ttl = tonumber(ARGV[5])
+if redis.call('get', KEYS[2]) == ARGV[6] then
+    redis.call('expire', KEYS[2], ttl)
+end
+return redis.call('expire', KEYS[1], ttl)

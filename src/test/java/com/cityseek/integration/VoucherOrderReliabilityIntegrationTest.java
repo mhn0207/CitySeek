@@ -4,12 +4,14 @@ import com.cityseek.dto.Result;
 import com.cityseek.dto.UserDTO;
 import com.cityseek.dto.VoucherOrderStatusDTO;
 import com.cityseek.service.IVoucherOrderService;
+import com.cityseek.service.SeckillVoucherPublisher;
 import com.cityseek.utils.RedisStreamPendingClaimer;
 import com.cityseek.utils.UserHolder;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.connection.stream.Consumer;
@@ -37,14 +39,17 @@ import java.util.function.BooleanSupplier;
 import static com.cityseek.utils.RedisConstants.SECKILL_BEGIN_KEY;
 import static com.cityseek.utils.RedisConstants.SECKILL_END_KEY;
 import static com.cityseek.utils.RedisConstants.SECKILL_ORDER_KEY;
+import static com.cityseek.utils.RedisConstants.seckillOrderIdKey;
 import static com.cityseek.utils.RedisConstants.SECKILL_ORDER_STATUS_KEY;
+import static com.cityseek.utils.RedisConstants.SECKILL_ORDER_STATUS_TTL;
 import static com.cityseek.utils.RedisConstants.SECKILL_STOCK_KEY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@SpringBootTest
+@SpringBootTest(properties = "app.redis.seckill-publication-interval=1h")
 @Testcontainers(disabledWithoutDocker = true)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class VoucherOrderReliabilityIntegrationTest extends ContainerIntegrationTest {
@@ -58,7 +63,13 @@ class VoucherOrderReliabilityIntegrationTest extends ContainerIntegrationTest {
     private IVoucherOrderService voucherOrderService;
 
     @Autowired
+    private SeckillVoucherPublisher publisher;
+
+    @Autowired
     private StringRedisTemplate redisTemplate;
+
+    @Autowired
+    private RedissonClient redisson;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -152,6 +163,15 @@ class VoucherOrderReliabilityIntegrationTest extends ContainerIntegrationTest {
                 assertEquals("SUCCESS", status.getStatus());
                 assertEquals(acceptedOrderId, status.getOrderId());
                 assertEquals(voucherId, status.getVoucherId());
+                assertEquals(Long.toString(acceptedOrderId),
+                        voucherOrderService.findMyOrderForVoucher(voucherId).getData());
+                String lookupKey = seckillOrderIdKey(voucherId, firstAccepted.userId());
+                assertTerminalTtl(lookupKey);
+                assertTerminalTtl(SECKILL_ORDER_STATUS_KEY + acceptedOrderId);
+                // Historical orders and expired lookup keys resolve through the database.
+                redisTemplate.delete(lookupKey);
+                assertEquals(Long.toString(acceptedOrderId),
+                        voucherOrderService.findMyOrderForVoucher(voucherId).getData());
             } finally {
                 UserHolder.removeUser();
             }
@@ -162,6 +182,7 @@ class VoucherOrderReliabilityIntegrationTest extends ContainerIntegrationTest {
             try {
                 Result statusResult = voucherOrderService.queryOrderStatus(acceptedOrderId);
                 assertFalse(Boolean.TRUE.equals(statusResult.getSuccess()));
+                assertNull(voucherOrderService.findMyOrderForVoucher(voucherId).getData());
             } finally {
                 UserHolder.removeUser();
             }
@@ -177,8 +198,10 @@ class VoucherOrderReliabilityIntegrationTest extends ContainerIntegrationTest {
         long userId = 19_902L;
         long orderId = 9_902_001L;
         String statusKey = SECKILL_ORDER_STATUS_KEY + orderId;
+        String lookupKey = seckillOrderIdKey(voucherId, userId);
 
         redisTemplate.opsForValue().set(SECKILL_STOCK_KEY + voucherId, "4");
+        redisTemplate.opsForValue().set(lookupKey, Long.toString(orderId));
         redisTemplate.opsForSet().add(SECKILL_ORDER_KEY + voucherId, Long.toString(userId));
         redisTemplate.opsForHash().putAll(statusKey, Map.of(
                 "status", "PENDING",
@@ -201,9 +224,76 @@ class VoucherOrderReliabilityIntegrationTest extends ContainerIntegrationTest {
         assertFalse(Boolean.TRUE.equals(redisTemplate.opsForSet()
                 .isMember(SECKILL_ORDER_KEY + voucherId, Long.toString(userId))));
         assertEquals(0, orderCount(voucherId));
+        assertEquals(Long.toString(orderId), redisTemplate.opsForValue().get(lookupKey));
+        assertTerminalTtl(lookupKey);
+        assertTerminalTtl(statusKey);
         Long deadLetterSize = redisTemplate.opsForStream().size("stream.orders.dlq");
         assertNotNull(deadLetterSize);
         assertTrue(deadLetterSize > 0);
+        assertEquals(0L, redisTemplate.opsForStream().pending(ORDER_STREAM, "g1").getTotalPendingMessages());
+    }
+
+    @Test
+    @Order(4)
+    void incompletePublicationRejectsRequestsAndRetryPreservesReservations() {
+        long voucherId = 9903L;
+        seedVoucher(voucherId, 10);
+        redisTemplate.opsForValue().set(SECKILL_STOCK_KEY + voucherId, "7");
+        redisTemplate.delete(SECKILL_END_KEY + voucherId);
+        UserDTO owner = new UserDTO();
+        owner.setId(19_903L);
+        UserHolder.saveUser(owner);
+        try {
+            assertEquals("活动信息尚未就绪", voucherOrderService.seckillVoucher(voucherId).getErrorMsg());
+            assertNull(voucherOrderService.findMyOrderForVoucher(voucherId).getData());
+            publisher.retryPending();
+            assertEquals("7", redisTemplate.opsForValue().get(SECKILL_STOCK_KEY + voucherId));
+            assertNotNull(redisTemplate.opsForValue().get(SECKILL_END_KEY + voucherId));
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT redis_published FROM tb_seckill_voucher WHERE voucher_id = ?", Integer.class, voucherId));
+            var consumerLock = redisson.getLock("lock:order:" + owner.getId());
+            consumerLock.lock();
+            try {
+                Result accepted = voucherOrderService.seckillVoucher(voucherId);
+                assertTrue(Boolean.TRUE.equals(accepted.getSuccess()));
+                assertEquals(-1L, redisTemplate.getExpire(SECKILL_ORDER_STATUS_KEY + accepted.getData()));
+                assertEquals(-1L, redisTemplate.getExpire(seckillOrderIdKey(voucherId, owner.getId())));
+                assertEquals(accepted.getData().toString(), voucherOrderService.findMyOrderForVoucher(voucherId).getData());
+            } finally {
+                consumerLock.unlock();
+            }
+            assertEquals("6", redisTemplate.opsForValue().get(SECKILL_STOCK_KEY + voucherId));
+        } finally {
+            UserHolder.removeUser();
+        }
+    }
+
+    @Test
+    @Order(5)
+    void compensationForAnOlderAttemptPreservesTheNewPendingReservation() {
+        long voucherId = 9905L;
+        long userId = 19_905L;
+        String oldOrder = "9905001";
+        String newOrder = "9905002";
+        String lookupKey = seckillOrderIdKey(voucherId, userId);
+        String member = Long.toString(userId);
+        redisTemplate.opsForValue().set(SECKILL_STOCK_KEY + voucherId, "4");
+        redisTemplate.opsForSet().add(SECKILL_ORDER_KEY + voucherId, member);
+        redisTemplate.opsForValue().set(lookupKey, newOrder);
+        redisTemplate.opsForStream().add(ORDER_STREAM, Map.of(
+                "id", oldOrder, "userId", member, "voucherId", Long.toString(voucherId)));
+        awaitCondition(Duration.ofSeconds(15), () -> "FAILED".equals(
+                redisTemplate.opsForHash().get(SECKILL_ORDER_STATUS_KEY + oldOrder, "status")));
+        assertEquals("4", redisTemplate.opsForValue().get(SECKILL_STOCK_KEY + voucherId));
+        assertTrue(redisTemplate.opsForSet().isMember(SECKILL_ORDER_KEY + voucherId, member));
+        assertEquals(newOrder, redisTemplate.opsForValue().get(lookupKey));
+        assertEquals(-1L, redisTemplate.getExpire(lookupKey));
+    }
+
+    private void assertTerminalTtl(String key) {
+        Long seconds = redisTemplate.getExpire(key);
+        assertNotNull(seconds);
+        assertTrue(seconds > 0 && seconds <= TimeUnit.DAYS.toSeconds(SECKILL_ORDER_STATUS_TTL));
     }
 
     private void seedVoucher(long voucherId, int stock) {

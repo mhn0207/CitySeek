@@ -2,7 +2,6 @@ local voucherId = ARGV[1]
 local userId = ARGV[2]
 local orderId = ARGV[3]
 local now = tonumber(ARGV[4])
-local statusTtl = tonumber(ARGV[5])
 
 local stockKey = 'seckill:stock:' .. voucherId
 local orderKey = 'seckill:order:' .. voucherId
@@ -17,10 +16,13 @@ end
 
 local beginTime = tonumber(redis.call('get', beginKey))
 local endTime = tonumber(redis.call('get', endKey))
-if (beginTime ~= nil and now < beginTime) then
+if beginTime == nil or endTime == nil then
+    return 6
+end
+if (now < beginTime) then
     return 3
 end
-if (endTime ~= nil and now > endTime) then
+if (now > endTime) then
     return 4
 end
 
@@ -34,6 +36,7 @@ end
 
 redis.call('incrby', stockKey, -1)
 redis.call('sadd', orderKey, userId)
+redis.call('set', 'seckill:order-id:' .. voucherId .. ':' .. userId, orderId)
 redis.call(
         'hset',
         statusKey,
@@ -44,7 +47,6 @@ redis.call(
         'error', '',
         'updatedAt', tostring(now)
 )
-redis.call('expire', statusKey, statusTtl)
 
 redis.call(
         'xadd',

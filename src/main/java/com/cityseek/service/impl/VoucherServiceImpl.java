@@ -9,30 +9,27 @@ import com.cityseek.entity.Voucher;
 import com.cityseek.mapper.VoucherMapper;
 import com.cityseek.service.ISeckillVoucherService;
 import com.cityseek.service.IVoucherService;
-import org.springframework.data.redis.core.StringRedisTemplate;
+import com.cityseek.service.SeckillVoucherPublisher;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-import java.time.ZoneId;
 import java.util.List;
 
-import static com.cityseek.utils.RedisConstants.SECKILL_BEGIN_KEY;
-import static com.cityseek.utils.RedisConstants.SECKILL_END_KEY;
-import static com.cityseek.utils.RedisConstants.SECKILL_STOCK_KEY;
-
+@Slf4j
 @Service
 public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> implements IVoucherService {
 
     private final ISeckillVoucherService seckillVoucherService;
-    private final StringRedisTemplate redisTemplate;
+    private final SeckillVoucherPublisher publisher;
 
     public VoucherServiceImpl(
             ISeckillVoucherService seckillVoucherService,
-            StringRedisTemplate redisTemplate) {
+            SeckillVoucherPublisher publisher) {
         this.seckillVoucherService = seckillVoucherService;
-        this.redisTemplate = redisTemplate;
+        this.publisher = publisher;
     }
 
     @Override
@@ -66,7 +63,7 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         if (!seckillVoucherService.save(seckillVoucher)) {
             throw new IllegalStateException("秒杀信息保存失败");
         }
-        synchronizeSeckillAfterCommit(voucher.getId(), request);
+        synchronizeSeckillAfterCommit(seckillVoucher);
         return voucher.getId();
     }
 
@@ -82,16 +79,15 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
                 .setStatus(1);
     }
 
-    private void synchronizeSeckillAfterCommit(Long voucherId, SeckillVoucherCreateRequest request) {
+    private void synchronizeSeckillAfterCommit(SeckillVoucher voucher) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
-                String id = voucherId.toString();
-                long begin = request.getBeginTime().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
-                long end = request.getEndTime().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
-                redisTemplate.opsForValue().set(SECKILL_STOCK_KEY + id, request.getStock().toString());
-                redisTemplate.opsForValue().set(SECKILL_BEGIN_KEY + id, Long.toString(begin));
-                redisTemplate.opsForValue().set(SECKILL_END_KEY + id, Long.toString(end));
+                try {
+                    publisher.publish(voucher);
+                } catch (RuntimeException error) {
+                    log.warn("Seckill voucher {} committed; publication will be retried", voucher.getVoucherId(), error);
+                }
             }
         });
     }

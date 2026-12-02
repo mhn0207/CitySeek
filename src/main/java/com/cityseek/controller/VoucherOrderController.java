@@ -39,4 +39,9 @@ public class VoucherOrderController {
     public Result queryOrderStatus(@PathVariable("id") Long orderId) {
         return voucherOrderService.queryOrderStatus(orderId);
     }
+
+    @GetMapping("mine/voucher/{id}")
+    public Result findMyOrderForVoucher(@PathVariable("id") Long voucherId) {
+        return voucherOrderService.findMyOrderForVoucher(voucherId);
+    }
 }

@@ -264,6 +264,7 @@ APP_LOG_LEVEL=debug
 | POST | `/voucher/seckill` | 管理员 | 新增秒杀券 |
 | POST | `/voucher-order/seckill/{id}` | 登录 | 提交秒杀订单 |
 | GET | `/voucher-order/status/{id}` | 登录 | 查询订单处理状态 |
+| GET | `/voucher-order/mine/voucher/{id}` | 登录 | 按券找回当前用户的订单号，首次下单响应超时后可继续查询 |
 | POST | `/upload/blog` | 登录 | 上传笔记图片 |
 | GET | `/admin/outbox?status=FAILED` | 管理员 | 查询失败 Outbox 事件 |
 | POST | `/admin/outbox/{id}/replay` | 管理员 | 重放 Outbox 事件 |
@@ -285,11 +286,14 @@ APP_LOG_LEVEL=debug
 | `sign:{userId}:{yyyyMM}` | Bitmap | 月度签到 |
 | `seckill:stock:{voucherId}` | String | 秒杀库存 |
 | `seckill:order:{voucherId}` | Set | 已下单用户 |
+| `seckill:order-id:{voucherId}:{userId}` | String | 当前用户按券找回受理单号 |
 | `seckill:order:status:{orderId}` | Hash | 订单受理状态 |
 | `stream.orders` | Stream | 秒杀订单消息 |
 | `stream.orders.dlq` | Stream | 失败订单死信消息 |
 
-应用启动时会补齐关注关系、秒杀时间、缺失库存与历史下单标记。GEO 由管理员对账接口分页、Pipeline 重建，避免启动线程逐条全量写入。
+应用启动时会补齐关注关系、秒杀活动与历史下单标记。秒杀券的发布状态随数据库事务持久化，后台会重试未完成的发布，同时保留 Redis 已预扣的库存。已有数据库升级时先执行 V6。
+
+GEO 由管理员对账接口分页、Pipeline 重建，避免启动线程逐条全量写入。
 
 ## 测试与压测
 
@@ -297,6 +301,7 @@ APP_LOG_LEVEL=debug
 
 ```bash
 mvn test
+node --test "src/test/web/*.test.*"
 ```
 
 测试覆盖请求校验、权限拦截、缓存逻辑、图片所有权、GEO 类型迁移、Feed Outbox 幂等与租约 token 校验、秒杀可靠性等场景。集成测试使用 Testcontainers 启动 MySQL 8.0.36 和 Redis 7.2。
