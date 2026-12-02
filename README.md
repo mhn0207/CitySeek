@@ -159,7 +159,7 @@ docker compose up -d --build
 | --- | --- |
 | Web 前端 | <http://localhost:8080> |
 | 后端 API | <http://127.0.0.1:8081> |
-| 健康检查 | <http://127.0.0.1:8081/actuator/health> |
+| 就绪检查（初始化完成、MySQL 和 Redis 可用） | <http://127.0.0.1:8081/actuator/health/readiness> |
 
 ```bash
 # 查看容器状态

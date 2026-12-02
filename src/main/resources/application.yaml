@@ -44,6 +44,13 @@ management:
   endpoint:
     health:
       show-details: when-authorized
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db,redis
+          show-details: never
+          show-components: never
 mybatis-plus:
   type-aliases-package: com.cityseek.entity
 logging:

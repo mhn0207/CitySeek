@@ -8,7 +8,11 @@ import com.cityseek.service.LoginCodeSender;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.availability.AvailabilityChangeEvent;
+import org.springframework.boot.availability.ReadinessState;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ApplicationContext;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -29,6 +33,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "app.login-code.mode=local")
+@AutoConfigureObservability
 @Testcontainers(disabledWithoutDocker = true)
 class AuthorizationIntegrationTest extends ContainerIntegrationTest {
 
@@ -41,9 +46,36 @@ class AuthorizationIntegrationTest extends ContainerIntegrationTest {
     @Autowired
     private ObjectMapper objectMapper;
     @Autowired
+    private ApplicationContext context;
+    @Autowired
     private IUserService userService;
     @MockitoSpyBean
     private LoginCodeSender loginCodeSender;
+
+    @Test
+    void publicReadinessWaitsForInitializationAndOnlyPublishesStatus() throws Exception {
+        HttpClient client = HttpClient.newHttpClient();
+        String base = "http://127.0.0.1:" + port + "/actuator/health";
+        HttpRequest readiness = HttpRequest.newBuilder(URI.create(base + "/readiness")).GET().build();
+        var body = HttpResponse.BodyHandlers.ofString();
+        assertEquals(401, client.send(HttpRequest.newBuilder(URI.create(base)).GET().build(), body).statusCode());
+        seedSession("readiness-user", 2L, UserRole.USER);
+        seedSession("readiness-admin", 1L, UserRole.ADMIN);
+        var metrics = URI.create("http://127.0.0.1:" + port + "/actuator/prometheus");
+        assertEquals(403, client.send(HttpRequest.newBuilder(metrics)
+                .header("Authorization", "Bearer readiness-user").GET().build(), body).statusCode());
+        assertEquals(200, client.send(HttpRequest.newBuilder(metrics)
+                .header("Authorization", "Bearer readiness-admin").GET().build(), body).statusCode());
+        try {
+            AvailabilityChangeEvent.publish(context, ReadinessState.REFUSING_TRAFFIC);
+            assertEquals(503, client.send(readiness, body).statusCode());
+        } finally {
+            AvailabilityChangeEvent.publish(context, ReadinessState.ACCEPTING_TRAFFIC);
+        }
+        var ready = client.send(readiness, body);
+        assertEquals(200, ready.statusCode());
+        assertEquals(objectMapper.readTree("{\"status\":\"UP\"}"), objectMapper.readTree(ready.body()));
+    }
 
     @Test
     void failedDeliveryRevokesOnlyTheIssueAndAllowsRetryThenSingleUseLogin() {

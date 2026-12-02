@@ -27,6 +27,10 @@ public class RoleInterceptor implements HandlerInterceptor {
             return true;
         }
 
+        return authorize(requiredRole, response);
+    }
+
+    static boolean authorize(UserRole requiredRole, HttpServletResponse response) throws IOException {
         UserDTO user = UserHolder.getUser();
         if (user == null) {
             writeError(response, HttpServletResponse.SC_UNAUTHORIZED, "未登录");
@@ -46,7 +50,7 @@ public class RoleInterceptor implements HandlerInterceptor {
         return path.equals("/actuator") || path.startsWith("/actuator/") ? UserRole.ADMIN : null;
     }
 
-    private void writeError(HttpServletResponse response, int status, String message) throws IOException {
+    private static void writeError(HttpServletResponse response, int status, String message) throws IOException {
         response.setStatus(status);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setContentType("application/json");

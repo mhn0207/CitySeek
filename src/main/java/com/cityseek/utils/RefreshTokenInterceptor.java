@@ -25,20 +25,24 @@ public class RefreshTokenInterceptor implements HandlerInterceptor {
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
-        String token = normalizeToken(request.getHeader("authorization"));
+        restoreSession(request.getHeader("authorization"));
+        return true;
+    }
+
+    public void restoreSession(String authorization) {
+        String token = normalizeToken(authorization);
         if (StrUtil.isBlank(token)) {
-            return true;
+            return;
         }
         String key = LOGIN_USER_KEY + token;
         Map<Object, Object> userMap = stringRedisTemplate.opsForHash().entries(key);
         if (userMap.isEmpty()) {
-            return true;
+            return;
         }
         UserDTO userDTO = BeanUtil.fillBeanWithMap(userMap, new UserDTO(), false);
         userDTO.setRole(parseRole(userMap.get("role")));
         UserHolder.saveUser(userDTO);
         stringRedisTemplate.expire(key, LOGIN_USER_TTL, TimeUnit.MINUTES);
-        return true;
     }
 
     @Override
