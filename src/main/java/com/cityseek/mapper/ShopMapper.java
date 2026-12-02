@@ -18,19 +18,26 @@ public interface ShopMapper extends BaseMapper<Shop> {
 
     // Keep distance in metres, using the same spherical radius as the Redis GEO index.
     @Select("""
+            <script>
             SELECT s.*, ST_Distance_Sphere(
                 POINT(IF(s.x = -180, 180, s.x), s.y),
                 POINT(IF(#{x} = -180, 180, #{x}), #{y}), 6372797.560856) AS distance
             FROM tb_shop s
             WHERE s.type_id = #{typeId} AND s.x BETWEEN -180 AND 180
               AND s.y BETWEEN GREATEST(-85.05112878, #{y} - 0.046) AND LEAST(85.05112878, #{y} + 0.046)
-            HAVING distance <= 5000
+            <if test="candidateIds != null">
+              AND s.id IN
+              <foreach collection="candidateIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </if>
+            HAVING distance &lt;= 5000
             ORDER BY CASE WHEN #{sort} = 'score' THEN s.score END DESC,
                      CASE WHEN #{sort} = 'comments' THEN s.comments END DESC,
                      CASE WHEN #{sort} = 'distance' THEN distance END ASC,
                      s.id ASC
             LIMIT #{limit} OFFSET #{offset}
+            </script>
             """)
     List<Shop> selectNearbyPage(@Param("typeId") int typeId, @Param("x") double x, @Param("y") double y,
-                                @Param("sort") String sort, @Param("limit") int limit, @Param("offset") long offset);
+                                @Param("sort") String sort, @Param("limit") int limit, @Param("offset") long offset,
+                                @Param("candidateIds") List<Long> candidateIds);
 }

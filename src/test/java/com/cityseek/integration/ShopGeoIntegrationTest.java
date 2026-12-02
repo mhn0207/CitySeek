@@ -9,6 +9,8 @@ import com.cityseek.shop.ShopGeoWriteLock;
 import com.cityseek.mapper.ShopMapper;
 import com.cityseek.utils.CacheClient;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.geo.Point;
@@ -28,6 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.cityseek.utils.RedisConstants.CACHE_SHOP_KEY;
 import static com.cityseek.utils.RedisConstants.SHOP_GEO_KEY;
+import static com.cityseek.utils.SystemConstants.DEFAULT_PAGE_SIZE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -86,9 +89,62 @@ class ShopGeoIntegrationTest extends ContainerIntegrationTest {
                 .getData()).get(0)).getDistance());
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {17, 61})
+    void distancePagesOrderColocatedShopsByNumericId(int tiedShopCount) {
+        int type = 9400 + tiedShopCount;
+        // Both fixtures span a decimal boundary so sorting member strings cannot pass.
+        long firstTiedId = tiedShopCount == 17 ? 99_995L : 999_995L;
+        long nearest = firstTiedId + tiedShopCount;
+        long farthest = firstTiedId - 1;
+        List<Long> expected = new ArrayList<>();
+        List<Object[]> rows = new ArrayList<>();
+        expected.add(nearest);
+        rows.add(new Object[]{nearest, type, 120.0});
+        for (int i = 0; i < tiedShopCount; i++) {
+            long id = firstTiedId + i;
+            expected.add(id);
+            rows.add(new Object[]{id, type, 120.01});
+        }
+        expected.add(farthest);
+        rows.add(new Object[]{farthest, type, 120.02});
+        jdbc.batchUpdate("""
+                INSERT INTO tb_shop (id, type_id, x, y, name, address, images)
+                VALUES (?, ?, ?, 30.0, 'distance test', 'mall', '/shop.jpg')
+                """, rows);
+        reconciliation.rebuild();
+
+        int page = 1;
+        for (int from = 0; from < expected.size(); from += DEFAULT_PAGE_SIZE, page++) {
+            int end = Math.min(from + DEFAULT_PAGE_SIZE, expected.size());
+            assertEquals(expected.subList(from, end), rankedIds(type, page, "distance"), "page " + page);
+        }
+        assertEquals(List.of(), rankedIds(type, page, "distance"), "page after last result");
+    }
+
     private List<Long> rankedIds(int type, int page, String sort) {
-        List<?> shops = (List<?>) shopService.queryShopByType(type, page, 120.0, 30.0, sort).getData();
+        return rankedIds(type, page, 120.0, 30.0, sort);
+    }
+
+    private List<Long> rankedIds(int type, int page, double x, double y, String sort) {
+        List<?> shops = (List<?>) shopService.queryShopByType(type, page, x, y, sort).getData();
         return shops.stream().map(Shop.class::cast).map(Shop::getId).toList();
+    }
+
+    @Test
+    void keepsShopsInsideTheRadiusAtGeoEncodingBoundaries() {
+        // These two points share a Redis GEO cell, on opposite sides of the 5 km cutoff.
+        double inside = 20 + Math.toDegrees(4999.94 / 6372797.560856);
+        double outside = 20 + Math.toDegrees(5000.06 / 6372797.560856);
+        jdbc.batchUpdate("""
+                INSERT INTO tb_shop (id, type_id, x, y, name, address, images)
+                VALUES (?, 9500, ?, ?, 'boundary test', 'test', '/shop.jpg')
+                """, List.of(new Object[]{8200000L, inside, 0.0}, new Object[]{8200001L, outside, 0.0},
+                             new Object[]{8200002L, 180.0, 0.0}, new Object[]{8200003L, 0.0, 85.05112878}));
+        reconciliation.rebuild();
+        assertEquals(List.of(8200000L), rankedIds(9500, 1, 20.0, 0.0, "distance"));
+        assertEquals(List.of(8200002L), rankedIds(9500, 1, -179.99, 0.0, "distance"));
+        assertEquals(List.of(8200003L), rankedIds(9500, 1, 0.0, 85.04, "distance"));
     }
 
     @Test

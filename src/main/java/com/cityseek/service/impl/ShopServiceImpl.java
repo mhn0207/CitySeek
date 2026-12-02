@@ -22,11 +22,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.domain.geo.GeoReference;
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static com.cityseek.utils.RedisConstants.CACHE_SHOP_KEY;
@@ -37,6 +33,9 @@ import static com.cityseek.utils.RedisConstants.SHOP_GEO_KEY;
 public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IShopService {
 
     private static final int MAX_GEO_CANDIDATES = 4096;
+    private static final int NEARBY_RADIUS_METRES = 5000;
+    // Redis stores the centre of a 26-bit cell on each axis (under 0.5 m from the source).
+    private static final double GEO_ERROR_METRES = 1.0;
     private final StringRedisTemplate redisTemplate;
     private final CacheClient cacheClient;
     private final ApplicationEventPublisher eventPublisher;
@@ -161,39 +160,42 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
             return Result.fail("坐标超出附近检索支持范围");
         }
         long from = (current.longValue() - 1) * SystemConstants.DEFAULT_PAGE_SIZE;
-        if (!distanceOrder) {
-            return Result.ok(baseMapper.selectNearbyPage(typeId, x, y, sortBy, SystemConstants.DEFAULT_PAGE_SIZE, from));
+        List<Long> candidates = distanceOrder ? distanceCandidates(typeId, x, y, from) : null;
+        if (candidates != null && candidates.isEmpty()) {
+            return Result.ok(List.of());
         }
+        return Result.ok(baseMapper.selectNearbyPage(typeId, x, y, distanceOrder ? "distance" : sortBy,
+                SystemConstants.DEFAULT_PAGE_SIZE, from, candidates));
+    }
+
+    // A null restriction lets MySQL rank the whole radius with the same (distance, id) order.
+    private List<Long> distanceCandidates(int typeId, double x, double y, long from) {
         geoReconciliation.initializeIfNeeded();
         String geoKey = SHOP_GEO_KEY + typeId;
         long end = from + SystemConstants.DEFAULT_PAGE_SIZE;
-        // GEOSEARCH returns a prefix. Keep the usual pages on Redis even for a large category.
-        if (end > MAX_GEO_CANDIDATES) {
-            return Result.ok(baseMapper.selectNearbyPage(typeId, x, y, "distance", SystemConstants.DEFAULT_PAGE_SIZE, from));
+        // Redis GEO can omit members at +180 longitude or its maximum latitude.
+        // At supported latitudes 5 km spans <0.53 degrees longitude and <0.045 latitude.
+        if (end > MAX_GEO_CANDIDATES || Math.abs(x) >= 179.4 || Math.abs(y) >= 85.0) {
+            return null;
         }
         var args = RedisGeoCommands.GeoSearchCommandArgs.newGeoSearchArgs().includeDistance()
-                .sortAscending().limit(end);
-        var results = redisTemplate.opsForGeo().search(
-                geoKey,
-                GeoReference.fromCoordinate(x, y),
-                new Distance(5000),
-                args);
+                .sortAscending().limit(end + 1);
+        var results = redisTemplate.opsForGeo().search(geoKey, GeoReference.fromCoordinate(x, y),
+                new Distance(NEARBY_RADIUS_METRES + GEO_ERROR_METRES), args);
         if (results == null || results.getContent().size() <= from) {
-            return Result.ok(Collections.emptyList());
+            return List.of();
         }
-
-        List<Long> ids = new ArrayList<>();
-        Map<String, Distance> distanceMap = new HashMap<>();
-        results.getContent().stream().skip(from).forEach(result -> {
-            String shopId = result.getContent().getName();
-            ids.add(Long.valueOf(shopId));
-            distanceMap.put(shopId, result.getDistance());
-        });
-        Map<Long, Shop> byId = new HashMap<>();
-        baseMapper.selectList(filter.in("id", ids)).forEach(shop -> byId.put(shop.getId(), shop));
-        List<Shop> shops = ids.stream().map(byId::get).filter(java.util.Objects::nonNull).toList();
-        shops.forEach(shop -> shop.setDistance(distanceMap.get(shop.getId().toString()).getValue()));
-        return Result.ok(shops);
+        var matches = results.getContent();
+        if (matches.size() > end) {
+            double last = matches.get((int) end - 1).getDistance().getValue();
+            double next = matches.get((int) end).getDistance().getValue();
+            // Either distance can shift by the GEO error. A smaller gap can split a tie
+            // or omit a closer shop when MySQL ranks the original coordinates.
+            if (next - last <= 2 * GEO_ERROR_METRES) {
+                return null;
+            }
+        }
+        return matches.stream().limit(end).map(hit -> Long.valueOf(hit.getContent().getName())).toList();
     }
 
     private Shop copyShop(Shop source) {

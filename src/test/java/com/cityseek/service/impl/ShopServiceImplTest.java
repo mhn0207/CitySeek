@@ -10,13 +10,18 @@ import com.cityseek.utils.CacheClient;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.geo.Distance;
+import org.springframework.data.geo.GeoResult;
+import org.springframework.data.geo.GeoResults;
+import org.springframework.data.geo.Point;
+import org.springframework.data.redis.connection.RedisGeoCommands.GeoLocation;
 import org.springframework.data.redis.core.GeoOperations;
-import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.domain.geo.GeoReference;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.List;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -24,28 +29,27 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ShopServiceImplTest {
 
     @SuppressWarnings("unchecked")
     @Test
-    void distanceFirstPageOnlyRequestsFiveMembersFromALargeCategory() {
+    void distanceFirstPageChecksOneExtraCandidateAndOnlyRanksFiveIdsInTheDatabase() {
         StringRedisTemplate redis = mock(StringRedisTemplate.class);
         GeoOperations<String, String> geo = mock(GeoOperations.class);
-        ZSetOperations<String, String> sets = mock(ZSetOperations.class);
         when(redis.opsForGeo()).thenReturn(geo);
-        when(redis.opsForZSet()).thenReturn(sets);
-        when(sets.size("shop:geo:1")).thenReturn(100_000L);
+        var hits = IntStream.rangeClosed(1, 6)
+                .mapToObj(id -> new GeoResult<>(new GeoLocation<>(String.valueOf(id), new Point(120.0, 30.0)),
+                        new Distance(id * 10.0))).toList();
+        when(geo.search(eq("shop:geo:1"), any(GeoReference.class), any(Distance.class),
+                argThat(args -> Long.valueOf(6).equals(args.getLimit())))).thenReturn(new GeoResults<>(hits));
         ShopMapper mapper = mock(ShopMapper.class);
         ShopServiceImpl service = new ShopServiceImpl(redis, mock(CacheClient.class),
                 mock(ApplicationEventPublisher.class), mock(ShopGeoWriteLock.class), mock(ShopGeoReconciliationService.class));
         ReflectionTestUtils.setField(service, "baseMapper", mapper);
         service.queryShopByType(1, 1, 120.0, 30.0, "distance");
-        verify(geo).search(eq("shop:geo:1"), any(GeoReference.class), any(Distance.class),
-                argThat(args -> Long.valueOf(5).equals(args.getLimit())));
-        verifyNoInteractions(mapper);
+        verify(mapper).selectNearbyPage(1, 120.0, 30.0, "distance", 5, 0L, List.of(1L, 2L, 3L, 4L, 5L));
     }
 
     @Test
