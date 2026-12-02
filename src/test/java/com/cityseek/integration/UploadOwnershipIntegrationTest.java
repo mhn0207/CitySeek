@@ -1,6 +1,7 @@
 package com.cityseek.integration;
 
 import com.cityseek.dto.UserDTO;
+import com.cityseek.entity.UploadFile;
 import com.cityseek.exception.BusinessException;
 import com.cityseek.exception.ForbiddenException;
 import com.cityseek.security.UserRole;
@@ -9,10 +10,16 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.util.Base64;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @SpringBootTest
@@ -24,6 +31,27 @@ class UploadOwnershipIntegrationTest extends ContainerIntegrationTest {
 
     @Autowired
     private UploadFileService uploadFileService;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    @Test
+    void staleOwnerDeleteCannotRemoveAnImageBoundByAnotherTransaction() {
+        String path = uploadFileService.uploadBlogImage(image("concurrent.png"), 1L);
+        TransactionTemplate reader = new TransactionTemplate(transactionManager);
+        reader.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        try {
+            assertThrows(BusinessException.class, () -> reader.executeWithoutResult(status -> {
+                assertEquals(UploadFile.TEMPORARY, uploadFileService.query().eq("path", path).one().getStatus());
+                CompletableFuture.runAsync(() -> uploadFileService.bindBlogImages(path, 1L))
+                        .orTimeout(10, TimeUnit.SECONDS).join();
+                uploadFileService.deleteBlogImage(path, user(1L, UserRole.USER));
+            }));
+            assertEquals(UploadFile.BOUND, uploadFileService.query().eq("path", path).one().getStatus());
+        } finally {
+            uploadFileService.deleteBlogImage(path, user(2L, UserRole.ADMIN));
+        }
+    }
 
     @Test
     void enforcesOwnerAndBoundImageDeletionRules() {

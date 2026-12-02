@@ -106,12 +106,15 @@ public class UploadFileService extends ServiceImpl<UploadFileMapper, UploadFile>
         }
 
         Path target = resolvePublicPath(publicPath);
-        boolean updated = update().set("status", UploadFile.DELETED)
-                .eq("id", metadata.getId())
-                .ne("status", UploadFile.DELETED)
-                .update();
+        var deletion = update().set("status", UploadFile.DELETED).eq("id", metadata.getId());
+        if (admin) {
+            deletion.ne("status", UploadFile.DELETED);
+        } else {
+            deletion.eq("uploader_id", currentUser.getId()).eq("status", UploadFile.TEMPORARY);
+        }
+        boolean updated = deletion.update();
         if (!updated) {
-            throw new IllegalStateException("文件状态更新失败");
+            throw new BusinessException("图片状态已变化，无法删除");
         }
         deleteFileAfterCommit(target, publicPath);
     }
