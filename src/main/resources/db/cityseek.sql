@@ -33,8 +33,19 @@ INSERT INTO `tb_blog` VALUES (6, 10, 1, '杭州周末好去处｜💰50就可以
 INSERT INTO `tb_blog` VALUES (7, 10, 1, '杭州周末好去处｜💰50就可以骑马啦🐎', '/imgs/blogs/blog1.jpg', '杭州周末好去处｜💰50就可以骑马啦🐎', 00000011, 00000000, '2022-01-11 16:05:47', '2022-01-11 16:05:47');
 
 -- ----------------------------
--- Table structure for tb_blog_comments
+-- Likes are imported only for upgrades from the Redis-only schema.
 -- ----------------------------
+ALTER TABLE tb_blog ADD COLUMN likes_imported BOOLEAN NOT NULL DEFAULT TRUE;
+DROP TABLE IF EXISTS tb_blog_like;
+CREATE TABLE tb_blog_like (
+    blog_id BIGINT UNSIGNED NOT NULL,
+    user_id BIGINT UNSIGNED NOT NULL,
+    liked_at BIGINT NOT NULL,
+    PRIMARY KEY (blog_id, user_id),
+    KEY idx_blog_like_time (blog_id, liked_at, user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Table structure for tb_blog_comments
 DROP TABLE IF EXISTS `tb_blog_comments`;
 CREATE TABLE `tb_blog_comments`  (
   `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',

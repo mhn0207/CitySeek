@@ -93,7 +93,7 @@
           })
       },
       addLike(b) {
-        axios.put("/blog/like/" +b.id)
+        axios.put("/blog/like/" + b.id, null, {params: {liked: !b.isLike}})
           .then(({data}) => {
             this.queryBlogById(b)
           })

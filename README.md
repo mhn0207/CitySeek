@@ -281,7 +281,7 @@ APP_LOG_LEVEL=debug
 | `login:token:{token}` | Hash | 用户会话 |
 | `cache:shop:{id}` | String | 商铺缓存 |
 | `shop:geo:{typeId}` | GEO | 分类商铺坐标 |
-| `blog:liked:{blogId}` | ZSet | 笔记点赞用户与时间 |
+| `blog:liked:{blogId}` | ZSet | 升级时导入 MySQL 的历史点赞用户与时间 |
 | `feed:{userId}` | ZSet | 用户关注动态 |
 | `sign:{userId}:{yyyyMM}` | Bitmap | 月度签到 |
 | `seckill:stock:{voucherId}` | String | 秒杀库存 |
@@ -291,9 +291,13 @@ APP_LOG_LEVEL=debug
 | `stream.orders` | Stream | 秒杀订单消息 |
 | `stream.orders.dlq` | Stream | 失败订单死信消息 |
 
-应用启动时会补齐关注关系、秒杀活动与历史下单标记。秒杀券的发布状态随数据库事务持久化，后台会重试未完成的发布，同时保留 Redis 已预扣的库存。已有数据库升级时先执行 V6。
+应用启动时会补齐关注关系、秒杀活动与历史下单标记。秒杀券的发布状态随数据库事务持久化，后台会重试未完成的发布，同时保留 Redis 已预扣的库存。已有数据库升级时先执行 V6，再执行 V7。
 
 首次启动会按商铺主键分批构建临时 GEO 索引并原子发布。管理员也可以在线重建，构建过程中查询仍使用上一版。商铺列表支持距离、人气（评论数）和评分排序。
+
+点赞使用 MySQL 的 `tb_blog_like`，每个用户和笔记的组合唯一。成员关系与笔记计数在同一事务中更新。页面使用 `PUT /blog/like/{id}?liked=true|false` 显式设置状态，重复请求可以安全重试。旧客户端省略参数时保留切换语义。
+
+已有数据库升级时，先停止旧版本写入，保留原 Redis 数据，按顺序执行增量脚本再启动新版本。V7 标记旧笔记，应用启动时分批导入能从 Redis 识别的点赞人，并保留只有计数的历史点赞。每篇笔记单独提交，重启可以继续导入。
 
 ## 测试与压测
 
