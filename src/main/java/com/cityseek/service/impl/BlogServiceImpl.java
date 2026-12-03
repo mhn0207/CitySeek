@@ -134,20 +134,14 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         }
         Long userId = UserHolder.getUser().getId();
         Set<ZSetOperations.TypedTuple<String>> tuples = stringRedisTemplate.opsForZSet()
-                .reverseRangeByScoreWithScores(FEED_KEY + userId, 0, max, offset, FEED_PAGE_SIZE);
-        if (tuples == null || tuples.isEmpty()) {
-            ScrollResult empty = new ScrollResult();
-            empty.setList(Collections.emptyList());
-            empty.setMinTime(max);
-            empty.setOffset(0);
-            return Result.ok(empty);
-        }
-
-        List<Long> ids = new ArrayList<>(tuples.size());
+                .reverseRangeByScoreWithScores(FEED_KEY + userId, 0, max, offset, FEED_PAGE_SIZE + 1);
+        // The extra member tells the client whether another page exists. Consume it on the next read.
+        List<ZSetOperations.TypedTuple<String>> page = tuples == null ? List.of()
+                : tuples.stream().limit(FEED_PAGE_SIZE).toList();
+        List<Long> ids = new ArrayList<>(page.size());
         long minTime = max;
-        int recordsAtMinTime = 0;
-        boolean cursorFound = false;
-        for (ZSetOperations.TypedTuple<String> tuple : tuples) {
+        int nextOffset = offset;
+        for (ZSetOperations.TypedTuple<String> tuple : page) {
             if (tuple.getValue() == null || tuple.getScore() == null) {
                 continue;
             }
@@ -156,13 +150,11 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
                 continue;
             }
             long time = (long) score;
-            if (!cursorFound || time < minTime) {
+            if (time != minTime) {
                 minTime = time;
-                recordsAtMinTime = 1;
-                cursorFound = true;
-            } else if (time == minTime) {
-                recordsAtMinTime++;
+                nextOffset = 0;
             }
+            nextOffset++;
             try {
                 ids.add(Long.valueOf(tuple.getValue()));
             } catch (NumberFormatException exception) {
@@ -178,17 +170,11 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
             blogs = query().in("id", ids).last("ORDER BY FIELD(id," + idList + ")").list();
             enrichBlogs(blogs);
         }
-        int nextOffset = 0;
-        if (cursorFound) {
-            nextOffset = recordsAtMinTime;
-            if (minTime == max) {
-                nextOffset += offset;
-            }
-        }
         ScrollResult result = new ScrollResult();
         result.setList(blogs);
-        result.setMinTime(cursorFound ? minTime : max);
+        result.setMinTime(minTime);
         result.setOffset(nextOffset);
+        result.setHasMore(tuples != null && tuples.size() > FEED_PAGE_SIZE);
         return Result.ok(result);
     }
 

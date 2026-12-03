@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.cityseek.dto.Result;
 import com.cityseek.entity.Follow;
+import com.cityseek.exception.ResourceNotFoundException;
 import com.cityseek.mapper.FollowMapper;
 import com.cityseek.service.IFollowService;
 import com.cityseek.utils.UserHolder;
@@ -31,7 +32,10 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
             return Result.fail("不能关注自己");
         }
         if (isFollow) {
-            baseMapper.ensureFollowing(userId, followUserId);
+            // A no-op duplicate can also report zero affected rows, depending on the JDBC settings.
+            if (baseMapper.ensureFollowing(userId, followUserId) == 0 && !baseMapper.isFollowing(userId, followUserId)) {
+                throw new ResourceNotFoundException("用户不存在");
+            }
         } else {
             remove(new QueryWrapper<Follow>()
                     .eq("user_id", userId).eq("follow_user_id", followUserId));
@@ -42,8 +46,7 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
     @Override
     public Result isFollow(Long followUserId) {
         Long userId = UserHolder.getUser().getId();
-        long count = query().eq("user_id", userId).eq("follow_user_id", followUserId).count();
-        return Result.ok(count > 0);
+        return Result.ok(baseMapper.isFollowing(userId, followUserId));
     }
 
     @Override

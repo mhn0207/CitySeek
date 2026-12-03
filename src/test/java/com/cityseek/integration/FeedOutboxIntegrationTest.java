@@ -1,8 +1,10 @@
 package com.cityseek.integration;
 
+import com.cityseek.dto.ScrollResult;
 import com.cityseek.dto.UserDTO;
 import com.cityseek.dto.request.BlogCreateRequest;
 import com.cityseek.entity.OutboxEvent;
+import com.cityseek.exception.ResourceNotFoundException;
 import com.cityseek.security.UserRole;
 import com.cityseek.service.IBlogService;
 import com.cityseek.service.IFollowService;
@@ -21,7 +23,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 import static com.cityseek.utils.RedisConstants.FEED_KEY;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest
@@ -57,8 +62,8 @@ class FeedOutboxIntegrationTest extends ContainerIntegrationTest {
             assertEquals(false, follows.isFollow(author).getData());
             assertEquals(List.of(), follows.followCommons(peer).getData());
 
-            follows.follow(author, true);
-            follows.follow(author, true);
+            assertTrue(follows.follow(author, true).getSuccess());
+            assertTrue(follows.follow(author, true).getSuccess());
             transactions.executeWithoutResult(tx -> {
                 follows.follow(author, false);
                 tx.setRollbackOnly();
@@ -76,6 +81,61 @@ class FeedOutboxIntegrationTest extends ContainerIntegrationTest {
             assertEquals(List.of(), follows.followCommons(peer).getData());
         } finally {
             UserHolder.removeUser();
+        }
+    }
+
+    @Test
+    void rejectsMissingAuthorsAndAllowsRemovingLegacyOrphanFollows() {
+        long viewer = 4, peer = 5, missing = 999999;
+        UserDTO user = new UserDTO();
+        user.setId(viewer);
+        UserHolder.saveUser(user);
+        try {
+            assertThrows(ResourceNotFoundException.class, () -> follows.follow(missing, true));
+            assertEquals(0, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM tb_follow WHERE follow_user_id = ?", Integer.class, missing));
+
+            jdbcTemplate.update("INSERT INTO tb_follow (user_id, follow_user_id) VALUES (?, ?), (?, ?)",
+                    viewer, missing, peer, missing);
+            assertEquals(false, follows.isFollow(missing).getData());
+            assertTrue(((List<?>) follows.followCommons(peer).getData()).stream()
+                    .noneMatch(profile -> ((UserDTO) profile).getId() == missing));
+            assertThrows(ResourceNotFoundException.class, () -> follows.follow(missing, true));
+            assertTrue(follows.follow(missing, false).getSuccess());
+            assertTrue(follows.follow(missing, false).getSuccess());
+            assertEquals(List.of(peer), jdbcTemplate.queryForList(
+                    "SELECT user_id FROM tb_follow WHERE follow_user_id = ?", Long.class, missing));
+        } finally {
+            UserHolder.removeUser();
+            jdbcTemplate.update("DELETE FROM tb_follow WHERE follow_user_id = ?", missing);
+        }
+    }
+
+    @Test
+    void pagingPastTheLastFeedEntryKeepsTheCursorAtTheEnd() {
+        UserDTO viewer = new UserDTO();
+        viewer.setId(7L);
+        String inbox = FEED_KEY + viewer.getId();
+        UserHolder.saveUser(viewer);
+        try {
+            for (String blogId : List.of("4", "5", "6")) {
+                redisTemplate.opsForZSet().add(inbox, blogId, 100);
+            }
+            ScrollResult first = (ScrollResult) blogService.queryBlogOfFollow(101L, 0).getData();
+            assertThat(first.getList()).extracting("id").containsExactly(6L, 5L);
+            assertTrue(first.isHasMore());
+            ScrollResult last = (ScrollResult) blogService.queryBlogOfFollow(first.getMinTime(), first.getOffset()).getData();
+            assertThat(last.getList()).extracting("id").containsExactly(4L);
+            assertFalse(last.isHasMore());
+
+            ScrollResult empty = (ScrollResult) blogService.queryBlogOfFollow(last.getMinTime(), last.getOffset()).getData();
+            assertThat(empty.getList()).isEmpty();
+            assertFalse(empty.isHasMore());
+            assertEquals(last.getMinTime(), empty.getMinTime());
+            assertEquals(last.getOffset(), empty.getOffset());
+        } finally {
+            UserHolder.removeUser();
+            redisTemplate.delete(inbox);
         }
     }
 

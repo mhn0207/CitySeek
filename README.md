@@ -295,7 +295,8 @@ python -X utf8 scripts/demo-seckill.py --prepare-only
 | POST | `/shop/geo/reconcile` | 管理员 | 重建商铺 GEO |
 | GET | `/blog/hot` | 公开 | 热门笔记 |
 | POST | `/blog` | 登录 | 发布笔记 |
-| GET | `/blog/of/follow` | 登录 | 关注 Feed 滚动分页 |
+| GET | `/blog/of/follow` | 登录 | 首次传当前毫秒时间戳作为 `lastId`、`offset=0`。下一页的 `lastId` 取响应中的 `minTime`，`offset` 取响应中的同名字段，直到 `hasMore=false` |
+| PUT | `/follow/{id}/{isFollow}` | 登录 | `true` 关注指定用户，目标不存在返回 404；`false` 取消关注，可清理历史无效关系。重复关注已有用户或重复取消均成功 |
 | POST | `/voucher/seckill` | 管理员 | 新增秒杀券 |
 | POST | `/voucher-order/seckill/{id}` | 登录 | 提交秒杀订单 |
 | GET | `/voucher-order/status/{id}` | 登录 | 查询订单处理状态 |
