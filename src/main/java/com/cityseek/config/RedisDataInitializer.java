@@ -1,9 +1,7 @@
 package com.cityseek.config;
 
-import com.cityseek.entity.Follow;
 import com.cityseek.entity.SeckillVoucher;
 import com.cityseek.entity.VoucherOrder;
-import com.cityseek.service.IFollowService;
 import com.cityseek.service.ISeckillVoucherService;
 import com.cityseek.service.SeckillVoucherPublisher;
 import com.cityseek.service.IVoucherOrderService;
@@ -26,9 +24,6 @@ public class RedisDataInitializer implements ApplicationRunner {
     private StringRedisTemplate stringRedisTemplate;
 
     @Resource
-    private IFollowService followService;
-
-    @Resource
     private ISeckillVoucherService seckillVoucherService;
 
     @Resource
@@ -39,17 +34,9 @@ public class RedisDataInitializer implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
-        initializeFollows();
         initializeSeckillVouchers();
         initializeVoucherOrders();
         log.info("Redis derived data initialization completed");
-    }
-
-    private void initializeFollows() {
-        for (Follow follow : followService.list()) {
-            stringRedisTemplate.opsForSet().add(
-                    "follows:" + follow.getUserId(), follow.getFollowUserId().toString());
-        }
     }
 
     private void initializeSeckillVouchers() {

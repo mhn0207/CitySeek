@@ -5,6 +5,17 @@ import com.cityseek.dto.UserDTO;
 import com.cityseek.dto.VoucherOrderStatusDTO;
 import com.cityseek.service.IVoucherOrderService;
 import com.cityseek.service.SeckillVoucherPublisher;
+import com.cityseek.service.IVoucherService;
+import com.cityseek.dto.request.SeckillVoucherCreateRequest;
+import com.cityseek.exception.ResourceNotFoundException;
+import com.cityseek.config.RedisDataInitializer;
+import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.jdbc.core.ConnectionCallback;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
+import org.springframework.test.util.ReflectionTestUtils;
 import com.cityseek.utils.RedisStreamPendingClaimer;
 import com.cityseek.utils.UserHolder;
 import org.junit.jupiter.api.MethodOrderer;
@@ -48,6 +59,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @SpringBootTest(properties = "app.redis.seckill-publication-interval=1h")
 @Testcontainers(disabledWithoutDocker = true)
@@ -288,6 +300,94 @@ class VoucherOrderReliabilityIntegrationTest extends ContainerIntegrationTest {
         assertTrue(redisTemplate.opsForSet().isMember(SECKILL_ORDER_KEY + voucherId, member));
         assertEquals(newOrder, redisTemplate.opsForValue().get(lookupKey));
         assertEquals(-1L, redisTemplate.getExpire(lookupKey));
+    }
+
+    @Autowired
+    private IVoucherService vouchers;
+    @Autowired
+    private AutowireCapableBeanFactory beanFactory;
+
+    @Test
+    @Order(6)
+    void missingShopCannotReceiveEitherKindOfVoucher() {
+        var request = new SeckillVoucherCreateRequest();
+        request.setShopId(999999L);
+        int before = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM tb_seckill_voucher", Integer.class);
+        assertThrows(ResourceNotFoundException.class, () -> vouchers.createVoucher(request));
+        assertThrows(ResourceNotFoundException.class, () -> vouchers.createSeckillVoucher(request));
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM tb_voucher WHERE shop_id=999999", Integer.class));
+        assertEquals(before, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM tb_seckill_voucher", Integer.class));
+    }
+
+    @Test
+    @Order(7)
+    void retentionDiscardsOldAcknowledgedEntriesAndKeepsPendingAndUnreadEntries() {
+        String key = "test.retention";
+        var streams = redisTemplate.opsForStream();
+        for (int i = 0; i < 450; i++) streams.add(key, Map.of("i", Integer.toString(i)));
+        streams.createGroup(key, ReadOffset.from("0"), "g1");
+        var records = streams.read(Consumer.from("g1", "worker"), StreamReadOptions.empty().count(350),
+                StreamOffset.create(key, ReadOffset.lastConsumed()));
+        assertNotNull(records);
+        streams.acknowledge(key, "g1", records.subList(0, 300).stream().map(MapRecord::getId)
+                .toArray(org.springframework.data.redis.connection.stream.RecordId[]::new));
+        var trim = new DefaultRedisScript<Long>();
+        trim.setLocation(new ClassPathResource("seckill-trim.lua"));
+        trim.setResultType(Long.class);
+        assertTrue(redisTemplate.execute(trim, List.of(key), "g1") > 0);
+        assertEquals(50L, streams.pending(key, "g1").getTotalPendingMessages());
+        var remaining = streams.range(key, org.springframework.data.domain.Range.unbounded());
+        assertNotNull(remaining);
+        assertTrue(remaining.stream().anyMatch(r -> r.getId().equals(records.get(300).getId())));
+        assertEquals(100, streams.read(Consumer.from("g1", "worker"), StreamReadOptions.empty().count(200),
+                StreamOffset.create(key, ReadOffset.lastConsumed())).size());
+    }
+
+    @Test
+    @Order(8)
+    void rebuildsAcceptedOrdersStockAndOwnerLookupsAfterLosingRedis() {
+        // This final case models maintenance with all order workers and admission traffic stopped.
+        ReflectionTestUtils.invokeMethod(voucherOrderService, "shutdown");
+        long voucherId = 9910L;
+        long userId = 19910L;
+        seedVoucher(voucherId, 3);
+        long priorFailed = 991001L;
+        jdbcTemplate.update("INSERT INTO tb_seckill_receipt(order_id,user_id,voucher_id,failure_reason) VALUES(?,?,?,?)",
+                priorFailed, userId, voucherId, "already compensated");
+        var user = new UserDTO();
+        user.setId(userId);
+        UserHolder.saveUser(user);
+        try {
+            var accepted = voucherOrderService.seckillVoucher(voucherId);
+            assertTrue(accepted.getSuccess());
+            long id = ((Number) accepted.getData()).longValue();
+            assertEquals(0, orderCount(voucherId));
+            redisTemplate.execute((RedisCallback<Void>) connection -> {
+                connection.serverCommands().flushDb();
+                return null;
+            });
+            assertEquals("PENDING", ((VoucherOrderStatusDTO) voucherOrderService.queryOrderStatus(id).getData()).getStatus());
+            assertEquals(Long.toString(id), voucherOrderService.findMyOrderForVoucher(voucherId).getData());
+            recoverOffline();
+            recoverOffline();
+            beanFactory.createBean(RedisDataInitializer.class).run(null);
+            assertEquals(1, orderCount(voucherId));
+            assertEquals(2, databaseStock(voucherId));
+            assertEquals("2", redisTemplate.opsForValue().get(SECKILL_STOCK_KEY + voucherId));
+            assertTrue(redisTemplate.opsForSet().isMember(SECKILL_ORDER_KEY + voucherId, Long.toString(userId)));
+            assertEquals("SUCCESS", ((VoucherOrderStatusDTO) voucherOrderService.queryOrderStatus(id).getData()).getStatus());
+            assertEquals("FAILED", ((VoucherOrderStatusDTO) voucherOrderService.queryOrderStatus(priorFailed).getData()).getStatus());
+            assertFalse(voucherOrderService.seckillVoucher(voucherId).getSuccess());
+        } finally {
+            UserHolder.removeUser();
+        }
+    }
+
+    private void recoverOffline() {
+        jdbcTemplate.execute((ConnectionCallback<Void>) connection -> {
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/recovery/recover_seckill_receipts.sql"));
+            return null;
+        });
     }
 
     private void assertTerminalTtl(String key) {

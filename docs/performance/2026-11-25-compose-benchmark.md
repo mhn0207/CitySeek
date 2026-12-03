@@ -93,7 +93,9 @@ Docker Compose 运行单个 Spring Boot 3.4.4 应用实例、Nginx 1.27.5、MySQ
 
 ## 复现
 
-前提是启动 Docker Desktop 并使用 Linux 容器，准备 Python 3.12，从项目仓库根目录执行。证据压缩包的 `scripts` 目录含 `run.py`、`seed.sql`、`read.js` 和 `seckill.js`。将四个文件复制到空目录 `target/perf-rerun`，使用独立 Compose 项目与初始数据库。
+下载[原始证据与脚本](2026-11-25-evidence.zip)，解压后可直接查看 `evidence/data.json` 中的版本和逐轮 `*-verified.json` 对账结果。压缩包 SHA-256 为 `9dfce8411e1689f94b6f0332fd2f1e01104afabf8b1d48ce8f744411297d2f6b`。
+
+复测历史版本时，准备提交 `58923ec` 的独立检出目录、Docker Desktop 的 Linux 容器和 Python 3.12。在该检出目录下新建空目录 `target/perf-rerun`，把压缩包 `scripts` 中的四个文件复制进去。以下命令从该历史检出的根目录执行，使用全新的 Compose 项目数据卷。脚本会生成合成用户会话和压测数据。
 
 ```powershell
 $env:CITYSEEK_BENCH_PROJECT = 'cityseek-perf-rerun'

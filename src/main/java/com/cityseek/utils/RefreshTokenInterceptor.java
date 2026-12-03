@@ -3,8 +3,10 @@ package com.cityseek.utils;
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.util.StrUtil;
 import com.cityseek.dto.UserDTO;
+import com.cityseek.mapper.UserMapper;
 import com.cityseek.security.UserRole;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -15,12 +17,15 @@ import java.util.concurrent.TimeUnit;
 import static com.cityseek.utils.RedisConstants.LOGIN_USER_KEY;
 import static com.cityseek.utils.RedisConstants.LOGIN_USER_TTL;
 
+@Component
 public class RefreshTokenInterceptor implements HandlerInterceptor {
 
     private final StringRedisTemplate stringRedisTemplate;
+    private final UserMapper users;
 
-    public RefreshTokenInterceptor(StringRedisTemplate stringRedisTemplate) {
+    public RefreshTokenInterceptor(StringRedisTemplate stringRedisTemplate, UserMapper users) {
         this.stringRedisTemplate = stringRedisTemplate;
+        this.users = users;
     }
 
     @Override
@@ -30,6 +35,7 @@ public class RefreshTokenInterceptor implements HandlerInterceptor {
     }
 
     public void restoreSession(String authorization) {
+        UserHolder.removeUser();
         String token = normalizeToken(authorization);
         if (StrUtil.isBlank(token)) {
             return;
@@ -40,25 +46,27 @@ public class RefreshTokenInterceptor implements HandlerInterceptor {
             return;
         }
         UserDTO userDTO = BeanUtil.fillBeanWithMap(userMap, new UserDTO(), false);
-        userDTO.setRole(parseRole(userMap.get("role")));
+        if (userDTO.getId() == null || !Boolean.TRUE.equals(
+                stringRedisTemplate.expire(key, LOGIN_USER_TTL, TimeUnit.MINUTES))) {
+            return;
+        }
+        userDTO.setRole(UserRole.USER);
+        // An ADMIN session is a candidate for privilege. The database is authoritative on each request.
+        if (UserRole.ADMIN.name().equals(userMap.get("role"))) {
+            String role = users.findRoleById(userDTO.getId());
+            if (role == null) {
+                return;
+            }
+            if (UserRole.ADMIN.name().equals(role)) {
+                userDTO.setRole(UserRole.ADMIN);
+            }
+        }
         UserHolder.saveUser(userDTO);
-        stringRedisTemplate.expire(key, LOGIN_USER_TTL, TimeUnit.MINUTES);
     }
 
     @Override
     public void afterCompletion(HttpServletRequest request, HttpServletResponse response, Object handler, Exception ex) {
         UserHolder.removeUser();
-    }
-
-    private UserRole parseRole(Object value) {
-        if (value == null) {
-            return UserRole.USER;
-        }
-        try {
-            return UserRole.valueOf(value.toString());
-        } catch (IllegalArgumentException exception) {
-            return UserRole.USER;
-        }
     }
 
     private String normalizeToken(String authorization) {

@@ -100,6 +100,31 @@ class AuthorizationIntegrationTest extends ContainerIntegrationTest {
     }
 
     @Test
+    void expiresCodeAfterFiveMistakesAndResetsTheBudgetOnResend() {
+        String phone = "13800138017";
+        LoginFormDTO form = new LoginFormDTO();
+        form.setPhone(phone);
+        for (int issue = 0; issue < 3; issue++) {
+            redisTemplate.delete(LOGIN_CODE_COOLDOWN_KEY + phone);
+            assertTrue(userService.sendCode(phone).getSuccess());
+            String code = redisTemplate.opsForValue().get(LOGIN_CODE_KEY + phone);
+            assertNotNull(code);
+            form.setCode("000000".equals(code) ? "999999" : "000000");
+            int mistakes = issue == 0 ? 5 : 4;
+            for (int attempt = 0; attempt < mistakes; attempt++) {
+                assertFalse(userService.login(form).getSuccess());
+            }
+            form.setCode(code);
+            if (issue == 0) {
+                assertFalse(userService.login(form).getSuccess());
+                assertTrue(redisTemplate.hasKey(LOGIN_CODE_COOLDOWN_KEY + phone));
+            } else if (issue == 2) {
+                assertTrue(userService.login(form).getSuccess());
+            }
+        }
+    }
+
+    @Test
     void onlyAdministratorCanCreateShop() throws Exception {
         seedSession("normal-user", 2L, UserRole.USER);
         seedSession("administrator", 1L, UserRole.ADMIN);
@@ -118,6 +143,68 @@ class AuthorizationIntegrationTest extends ContainerIntegrationTest {
         assertEquals(0, ((Number) statistics.get("sold")).intValue());
         assertEquals(0, ((Number) statistics.get("comments")).intValue());
         assertEquals(0, ((Number) statistics.get("score")).intValue());
+    }
+
+    @Test
+    void roleChangeAppliesToExistingSessionAcrossManagementAndImageRequests() throws Exception {
+        String phone = "13800137767";
+        jdbcTemplate.update("INSERT INTO tb_user (phone,nick_name,role) VALUES (?, 'role change', 'ADMIN')", phone);
+        assertTrue(userService.sendCode(phone).getSuccess());
+        LoginFormDTO login = new LoginFormDTO();
+        login.setPhone(phone);
+        login.setCode(redisTemplate.opsForValue().get(LOGIN_CODE_KEY + phone));
+        Result result = userService.login(login);
+        assertTrue(result.getSuccess());
+        String token = (String) result.getData();
+
+        HttpClient client = HttpClient.newHttpClient();
+        String base = "http://127.0.0.1:" + port;
+        HttpRequest outbox = HttpRequest.newBuilder(URI.create(base + "/admin/outbox"))
+                .header("Authorization", token).GET().build();
+        HttpRequest metrics = HttpRequest.newBuilder(URI.create(base + "/actuator/prometheus"))
+                .header("Authorization", token).GET().build();
+        var responseBody = HttpResponse.BodyHandlers.ofString();
+        assertEquals(200, client.send(outbox, responseBody).statusCode());
+        assertEquals(200, client.send(metrics, responseBody).statusCode());
+
+        assertEquals(1, jdbcTemplate.update("UPDATE tb_user SET role='USER' WHERE phone=?", phone));
+        assertEquals(403, client.send(outbox, responseBody).statusCode());
+        assertEquals(403, client.send(metrics, responseBody).statusCode());
+        HttpRequest me = HttpRequest.newBuilder(URI.create(base + "/user/me"))
+                .header("Authorization", token).GET().build();
+        var profile = client.send(me, responseBody);
+        assertEquals(200, profile.statusCode());
+        assertEquals("USER", objectMapper.readTree(profile.body()).path("data").path("role").asText());
+
+        String imagePath = "/blogs/1/2/role-change.png";
+        jdbcTemplate.update("INSERT INTO tb_upload_file (path,uploader_id) VALUES (?, 2)", imagePath);
+        HttpRequest delete = HttpRequest.newBuilder(URI.create(base + "/upload/blog?name=" + imagePath))
+                .header("Authorization", token).DELETE().build();
+        assertEquals(403, client.send(delete, responseBody).statusCode());
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM tb_upload_file WHERE path=?", Integer.class, imagePath));
+    }
+
+    @Test
+    void updatingOnlyNicknamePreservesAdministratorRoleAndExistingIcon() throws Exception {
+        long userId = 7766;
+        jdbcTemplate.update("""
+                INSERT INTO tb_user (id,phone,nick_name,icon,role)
+                VALUES (?, '13800137766','before','/avatar.jpg','ADMIN')
+                """, userId);
+        seedSession("profile-admin", userId, UserRole.ADMIN);
+        redisTemplate.opsForHash().put(LOGIN_USER_KEY + "profile-admin", "icon", "/avatar.jpg");
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/user/profile"))
+                .header("Authorization", "Bearer profile-admin")
+                .header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString("{\"nickName\":\"after\"}"))
+                .build();
+        var response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode());
+        assertTrue(objectMapper.readTree(response.body()).path("success").asBoolean());
+        assertEquals(Map.of("nick_name", "after", "icon", "/avatar.jpg", "role", "ADMIN"),
+                jdbcTemplate.queryForMap("SELECT nick_name,icon,role FROM tb_user WHERE id = ?", userId));
+        assertEquals("/avatar.jpg", redisTemplate.opsForHash().get(LOGIN_USER_KEY + "profile-admin", "icon"));
     }
 
     private HttpResponse<String> postShop(String token, String body) throws Exception {

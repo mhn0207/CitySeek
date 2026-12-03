@@ -7,6 +7,8 @@ import com.cityseek.dto.request.VoucherCreateRequest;
 import com.cityseek.entity.SeckillVoucher;
 import com.cityseek.entity.Voucher;
 import com.cityseek.mapper.VoucherMapper;
+import com.cityseek.mapper.ShopMapper;
+import com.cityseek.exception.ResourceNotFoundException;
 import com.cityseek.service.ISeckillVoucherService;
 import com.cityseek.service.IVoucherService;
 import com.cityseek.service.SeckillVoucherPublisher;
@@ -24,10 +26,12 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
 
     private final ISeckillVoucherService seckillVoucherService;
     private final SeckillVoucherPublisher publisher;
+    private final ShopMapper shops;
 
     public VoucherServiceImpl(
             ISeckillVoucherService seckillVoucherService,
-            SeckillVoucherPublisher publisher) {
+            SeckillVoucherPublisher publisher, ShopMapper shops) {
+        this.shops = shops;
         this.seckillVoucherService = seckillVoucherService;
         this.publisher = publisher;
     }
@@ -68,6 +72,9 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
     }
 
     private Voucher mapVoucher(VoucherCreateRequest request, int type) {
+        if (shops.selectById(request.getShopId()) == null) {
+            throw new ResourceNotFoundException("商铺不存在");
+        }
         return new Voucher()
                 .setShopId(request.getShopId())
                 .setTitle(request.getTitle().trim())

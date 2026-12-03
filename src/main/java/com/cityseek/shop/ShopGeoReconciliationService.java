@@ -26,11 +26,17 @@ import static com.cityseek.utils.RedisConstants.SHOP_GEO_KEY;
 @Service
 public class ShopGeoReconciliationService {
     private static final int PAGE_SIZE = 500;
-    private static final String READY = "shop:geo-ready";
+    // Force a rebuild of indexes that may have been partially recreated by older versions.
+    private static final String READY = "shop:geo-ready:v2";
     private static final StringRedisSerializer SERIALIZER = StringRedisSerializer.UTF_8;
     private static final DefaultRedisScript<Long> BEGIN_CHANGE = new DefaultRedisScript<>("""
             if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
             redis.call('INCR', KEYS[1])
+            return 1
+            """, Long.class);
+    private static final DefaultRedisScript<Long> ADD_TO_EXISTING = new DefaultRedisScript<>("""
+            if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+            redis.call('GEOADD', KEYS[1], ARGV[1], ARGV[2], ARGV[3])
             return 1
             """, Long.class);
     private static final DefaultRedisScript<Long> PUBLISH = new DefaultRedisScript<>("""
@@ -68,6 +74,27 @@ public class ShopGeoReconciliationService {
     // nearby read waits for the writer and repairs the index from committed rows.
     public boolean beginChange() {
         return Long.valueOf(1).equals(redis.execute(BEGIN_CHANGE, List.of(READY)));
+    }
+
+    // Called under the shop-write lock. A missing category may be new or may have lost its index.
+    boolean projectCoordinates(Shop shop) {
+        String key = SHOP_GEO_KEY + shop.getTypeId();
+        String id = shop.getId().toString();
+        Long projected = redis.execute(ADD_TO_EXISTING, List.of(key),
+                shop.getX().toString(), shop.getY().toString(), id);
+        if (Long.valueOf(1).equals(projected)) {
+            return true;
+        }
+
+        boolean hasOtherShops = !shopMapper.selectObjs(new QueryWrapper<Shop>()
+                .select("id").eq("type_id", shop.getTypeId()).ne("id", shop.getId())
+                .last("LIMIT 1")).isEmpty();
+        if (hasOtherShops) {
+            // Keep the pending change so the next nearby read rebuilds from committed rows.
+            return false;
+        }
+        redis.opsForGeo().add(key, new Point(shop.getX(), shop.getY()), id);
+        return true;
     }
 
     public void finishChange() {

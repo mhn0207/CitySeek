@@ -7,6 +7,8 @@ import com.cityseek.dto.VoucherOrderStatusDTO;
 import com.cityseek.entity.VoucherOrder;
 import com.cityseek.mapper.VoucherOrderMapper;
 import com.cityseek.metrics.VoucherOrderMetrics;
+import com.cityseek.service.SeckillReceiptStore;
+import org.springframework.scheduling.annotation.Scheduled;
 import com.cityseek.service.ISeckillVoucherService;
 import com.cityseek.service.IVoucherOrderService;
 import com.cityseek.utils.RedisIdWorker;
@@ -65,7 +67,11 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     private static final DefaultRedisScript<Long> COMPENSATE_SCRIPT;
     private static final DefaultRedisScript<Long> STATUS_SUCCESS_SCRIPT;
 
+    private static final DefaultRedisScript<Long> TRIM_SCRIPT = new DefaultRedisScript<>();
+
     static {
+        TRIM_SCRIPT.setLocation(new ClassPathResource("seckill-trim.lua"));
+        TRIM_SCRIPT.setResultType(Long.class);
         SECKILL_SCRIPT = new DefaultRedisScript<>();
         SECKILL_SCRIPT.setLocation(new ClassPathResource("seckill.lua"));
         SECKILL_SCRIPT.setResultType(Long.class);
@@ -81,6 +87,9 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
 
     @Resource
     private ISeckillVoucherService seckillVoucherService;
+
+    @Resource
+    private SeckillReceiptStore receipts;
 
     @Resource
     private RedisIdWorker redisIdWorker;
@@ -173,6 +182,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         }
         return switch (result.intValue()) {
             case 0 -> {
+                receipts.record(orderId, userId, voucherId);
                 metrics.accepted();
                 yield Result.ok(orderId);
             }
@@ -194,12 +204,18 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     public Result findMyOrderForVoucher(Long voucherId) {
         Long userId = UserHolder.getUser().getId();
         String reservation = stringRedisTemplate.opsForValue().get(seckillOrderIdKey(voucherId, userId));
-        if (reservation != null && Boolean.TRUE.equals(stringRedisTemplate
-                .hasKey(SECKILL_ORDER_STATUS_KEY + reservation))) {
-            return Result.ok(reservation);
+        if (reservation != null) {
+            Object state = stringRedisTemplate.opsForHash().get(SECKILL_ORDER_STATUS_KEY + reservation, "status");
+            if (state != null) {
+                // Lookup can race the admission thread after a lost HTTP response.
+                if ("PENDING".equals(state)) {
+                    receipts.record(Long.parseLong(reservation), userId, voucherId);
+                }
+                return Result.ok(reservation);
+            }
         }
         VoucherOrder persisted = query().eq("user_id", userId).eq("voucher_id", voucherId).one();
-        return persisted == null ? Result.ok() : Result.ok(persisted.getId().toString());
+        return Result.ok(persisted == null ? receipts.latest(userId, voucherId) : persisted.getId().toString());
     }
 
     @Override
@@ -226,12 +242,21 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
             return Result.ok(dto);
         }
 
+        VoucherOrderStatusDTO durable = receipts.status(orderId, userId);
+        if (durable != null) {
+            return Result.ok(durable);
+        }
         VoucherOrder order = query().eq("id", orderId).eq("user_id", userId).one();
         if (order == null) {
             return Result.fail("订单不存在");
         }
         return Result.ok(new VoucherOrderStatusDTO(
                 orderId, "SUCCESS", order.getVoucherId(), order.getId(), null, null));
+    }
+
+    @Scheduled(fixedDelayString = "${app.redis.stream-trim-interval:1s}")
+    public void trimAcknowledgedHistory() {
+        stringRedisTemplate.execute(TRIM_SCRIPT, List.of(STREAM_KEY), GROUP_NAME);
     }
 
     private void createConsumerGroup() {
@@ -387,15 +412,26 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
                 stringRedisTemplate.delete(retryKey);
                 return;
             }
-            VoucherOrder persistedOrder = findPersistedOrder(order);
-            if (persistedOrder != null) {
-                markOrderStatusSuccess(order, persistedOrder.getId());
+            String error = errorSummary(originalException);
+            var decision = transactionTemplate.execute(status -> {
+                String priorFailure = receipts.lockAndReadFailure(order);
+                if (priorFailure != null) {
+                    return new CompensationDecision(null, priorFailure);
+                }
+                VoucherOrder existing = findPersistedOrder(order);
+                if (existing != null) {
+                    return new CompensationDecision(existing.getId(), null);
+                }
+                receipts.fail(order.getId(), error);
+                return new CompensationDecision(null, error);
+            });
+            if (decision.persistedId() != null) {
+                markOrderStatusSuccess(order, decision.persistedId());
                 acknowledge(record);
                 stringRedisTemplate.delete(retryKey);
                 return;
             }
 
-            String error = errorSummary(originalException);
             Long compensationResult = stringRedisTemplate.execute(
                     COMPENSATE_SCRIPT,
                     Collections.emptyList(),
@@ -403,7 +439,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
                     order.getUserId().toString(),
                     order.getId().toString(),
                     record.getId().getValue(),
-                    error,
+                    decision.failure(),
                     Long.toString(System.currentTimeMillis()),
                     Long.toString(orderStatusTtlSeconds()),
                     Long.toString(Math.max(1L, dlqMaxLength)),
@@ -426,6 +462,8 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         }
     }
 
+    private record CompensationDecision(Long persistedId, String failure) {}
+
     private void persistAndMarkSuccess(VoucherOrder order, RecordId recordId, boolean isRedelivery) {
         RLock lock = redissonClient.getLock("lock:order:" + order.getUserId());
         if (!lock.tryLock()) {
@@ -440,6 +478,9 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
             VoucherOrder persisted;
             try {
                 persisted = transactionTemplate.execute(status -> {
+                    if (receipts.lockAndReadFailure(order) != null) {
+                        throw new IllegalStateException("订单已进入失败补偿");
+                    }
                     if (isRedelivery) {
                         VoucherOrder existing = findPersistedOrder(order);
                         if (existing != null) {
@@ -505,6 +546,9 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         if (order.getId() != null) {
             VoucherOrder byId = getById(order.getId());
             if (byId != null) {
+                if (!order.getUserId().equals(byId.getUserId()) || !order.getVoucherId().equals(byId.getVoucherId())) {
+                    throw new IllegalStateException("订单编号冲突，需人工核对");
+                }
                 return byId;
             }
         }

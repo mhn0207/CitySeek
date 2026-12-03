@@ -25,10 +25,21 @@ public interface ShopMapper extends BaseMapper<Shop> {
             FROM tb_shop s
             WHERE s.type_id = #{typeId} AND s.x BETWEEN -180 AND 180
               AND s.y BETWEEN GREATEST(-85.05112878, #{y} - 0.046) AND LEAST(85.05112878, #{y} + 0.046)
-            <if test="candidateIds != null">
-              AND s.id IN
-              <foreach collection="candidateIds" item="id" open="(" separator="," close=")">#{id}</foreach>
-            </if>
+            <choose>
+              <when test="candidateIds != null">
+                AND s.id IN
+                <foreach collection="candidateIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+              </when>
+              <when test="minLongitude &lt;= -180">
+                AND (s.x &gt;= (#{minLongitude} + 360) OR s.x &lt;= #{maxLongitude})
+              </when>
+              <when test="maxLongitude &gt;= 180">
+                AND (s.x &gt;= #{minLongitude} OR s.x &lt;= (#{maxLongitude} - 360))
+              </when>
+              <otherwise>
+                AND s.x BETWEEN #{minLongitude} AND #{maxLongitude}
+              </otherwise>
+            </choose>
             HAVING distance &lt;= 5000
             ORDER BY CASE WHEN #{sort} = 'score' THEN s.score END DESC,
                      CASE WHEN #{sort} = 'comments' THEN s.comments END DESC,
@@ -39,5 +50,6 @@ public interface ShopMapper extends BaseMapper<Shop> {
             """)
     List<Shop> selectNearbyPage(@Param("typeId") int typeId, @Param("x") double x, @Param("y") double y,
                                 @Param("sort") String sort, @Param("limit") int limit, @Param("offset") long offset,
-                                @Param("candidateIds") List<Long> candidateIds);
+                                @Param("candidateIds") List<Long> candidateIds,
+                                @Param("minLongitude") double minLongitude, @Param("maxLongitude") double maxLongitude);
 }

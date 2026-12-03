@@ -61,7 +61,7 @@
         </div>
         <div class="shop-area shop-item">
           <span>{{s.area}}</span>
-          <span v-if="s.distance">{{s.distance < 1000 ? s.distance.toFixed(1) + 'm' : (s.distance/1000).toFixed(1) + 'km'}}</span>
+          <span v-if="s.distance != null">{{s.distance < 1000 ? s.distance.toFixed(1) + 'm' : (s.distance/1000).toFixed(1) + 'km'}}</span>
         </div>
         <div class="shop-avg shop-item">￥{{s.avgPrice}}/人</div>
         <div class="shop-address shop-item">
@@ -70,6 +70,10 @@
         </div>
       </div>
     </div>
+    <button v-if="shops.length && !exhausted" class="shop-load-more" type="button"
+            :disabled="loading" @click="queryShops">
+      {{loading ? '加载中…' : '加载更多'}}
+    </button>
   </div>
 </div>
 <script src="./js/vue.js"></script>
@@ -79,6 +83,7 @@
 <script src="./js/common.js"></script>
 <script>
 
+  const shopPageSize = 5;
   const app = new Vue({
     el: "#app",
     data: {
@@ -129,7 +134,7 @@
             if (version !== this.requestVersion) return;
             data.forEach(s => s.images = s.images.split(',')[0]);
             this.shops = params.current === 1 ? data : this.shops.concat(data);
-            this.exhausted = data.length === 0;
+            this.exhausted = data.length < shopPageSize;
             this.params.current++;
           })
           .catch(err => {

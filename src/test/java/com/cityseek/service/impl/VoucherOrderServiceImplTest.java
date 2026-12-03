@@ -1,7 +1,10 @@
 package com.cityseek.service.impl;
 
 import com.baomidou.mybatisplus.extension.conditions.update.UpdateChainWrapper;
+import com.cityseek.dto.UserDTO;
 import com.cityseek.entity.SeckillVoucher;
+import com.cityseek.service.SeckillReceiptStore;
+import com.cityseek.utils.UserHolder;
 import com.cityseek.entity.VoucherOrder;
 import com.cityseek.mapper.VoucherOrderMapper;
 import com.cityseek.metrics.VoucherOrderMetrics;
@@ -39,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -56,6 +60,7 @@ import static org.mockito.Mockito.when;
 class VoucherOrderServiceImplTest {
 
     private VoucherOrderServiceImpl service;
+    private SeckillReceiptStore receipts;
     private ISeckillVoucherService seckillVoucherService;
     private UpdateChainWrapper<SeckillVoucher> updateChain;
     private StringRedisTemplate stringRedisTemplate;
@@ -114,11 +119,29 @@ class VoucherOrderServiceImplTest {
         ReflectionTestUtils.setField(service, "pendingClaimer", pendingClaimer);
         ReflectionTestUtils.setField(service, "metrics", metrics);
         ReflectionTestUtils.setField(service, "baseMapper", voucherOrderMapper);
+        receipts = mock(SeckillReceiptStore.class);
+        ReflectionTestUtils.setField(service, "receipts", receipts);
         ReflectionTestUtils.setField(service, "consumerName", "cityseek-consumer");
         ReflectionTestUtils.setField(service, "pendingMinIdle", Duration.ofSeconds(30));
         ReflectionTestUtils.setField(service, "pendingRecoveryInterval", Duration.ofSeconds(5));
         ReflectionTestUtils.setField(service, "pendingBatchSize", 20);
         ReflectionTestUtils.setField(service, "dlqMaxLength", 10000L);
+    }
+
+    @Test
+    void doesNotConfirmAdmissionWhenTheDurableReceiptWriteFails() {
+        when(stringRedisTemplate.execute(any(DefaultRedisScript.class), anyList(),
+                any(), any(), any(), any())).thenReturn(0L);
+        doThrow(new IllegalStateException("receipt unavailable")).when(receipts).record(0L, 91L, 7L);
+        UserDTO buyer = new UserDTO();
+        buyer.setId(91L);
+        UserHolder.saveUser(buyer);
+        try {
+            assertThrows(IllegalStateException.class, () -> service.seckillVoucher(7L));
+            assertEquals(0.0, meterRegistry.counter("cityseek.seckill.accepted").count());
+        } finally {
+            UserHolder.removeUser();
+        }
     }
 
     @Test

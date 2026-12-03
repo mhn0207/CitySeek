@@ -78,7 +78,8 @@ CREATE TABLE `tb_follow`  (
   `follow_user_id` bigint(20) UNSIGNED NOT NULL COMMENT '关联的用户id',
   `create_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   PRIMARY KEY (`id`) USING BTREE,
-  UNIQUE INDEX `uk_follow_user`(`user_id`, `follow_user_id`) USING BTREE
+  UNIQUE INDEX `uk_follow_user`(`user_id`, `follow_user_id`) USING BTREE,
+  INDEX `idx_follow_author_id`(`follow_user_id`, `id`) USING BTREE
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_general_ci ROW_FORMAT = Compact;
 
 -- ----------------------------
@@ -106,6 +107,15 @@ CREATE TABLE `tb_seckill_voucher`  (
 -- ----------------------------
 
 -- ----------------------------
+-- Table structure for tb_shop_cache_invalidation
+-- ----------------------------
+DROP TABLE IF EXISTS `tb_shop_cache_invalidation`;
+CREATE TABLE tb_shop_cache_invalidation (
+    shop_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+    change_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL
+) ENGINE=InnoDB;
+
+-- ----------------------------
 -- Table structure for tb_shop
 -- ----------------------------
 DROP TABLE IF EXISTS `tb_shop`;
@@ -126,7 +136,8 @@ CREATE TABLE `tb_shop`  (
   `create_time` timestamp NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `update_time` timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
-  INDEX `foreign_key_type`(`type_id`) USING BTREE
+  INDEX `foreign_key_type`(`type_id`) USING BTREE,
+  INDEX `idx_shop_type_longitude`(`type_id`, `x`) USING BTREE
 ) ENGINE = InnoDB AUTO_INCREMENT = 15 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_general_ci ROW_FORMAT = Compact;
 
 -- ----------------------------
@@ -280,11 +291,13 @@ CREATE TABLE `tb_upload_file` (
   `uploader_id` bigint UNSIGNED NOT NULL,
   `business_type` varchar(32) NOT NULL DEFAULT 'BLOG',
   `status` tinyint NOT NULL DEFAULT 0 COMMENT '0临时 1已绑定 2已删除',
+  `cleanup_after` timestamp(3) NULL DEFAULT NULL,
   `create_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_upload_path` (`path`),
-  KEY `idx_upload_owner` (`uploader_id`, `status`)
+  KEY `idx_upload_owner` (`uploader_id`, `status`),
+  KEY `idx_upload_cleanup` (`cleanup_after`, `id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ----------------------------
@@ -311,3 +324,13 @@ CREATE TABLE `tb_outbox_event` (
   KEY `idx_outbox_processing` (`status`, `processing_deadline`, `create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 SET FOREIGN_KEY_CHECKS = 1;
+
+DROP TABLE IF EXISTS tb_seckill_receipt;
+CREATE TABLE tb_seckill_receipt (
+    order_id BIGINT NOT NULL PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    voucher_id BIGINT UNSIGNED NOT NULL,
+    failure_reason VARCHAR(255) NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_receipt_owner (user_id, voucher_id, order_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

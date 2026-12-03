@@ -11,6 +11,7 @@ import com.cityseek.mapper.UploadFileMapper;
 import com.cityseek.security.UserRole;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -105,8 +106,8 @@ public class UploadFileService extends ServiceImpl<UploadFileMapper, UploadFile>
             throw new BusinessException("已绑定到笔记的图片不能直接删除");
         }
 
-        Path target = resolvePublicPath(publicPath);
-        var deletion = update().set("status", UploadFile.DELETED).eq("id", metadata.getId());
+        var deletion = update().set("status", UploadFile.DELETED)
+                .setSql("cleanup_after = CURRENT_TIMESTAMP(3)").eq("id", metadata.getId());
         if (admin) {
             deletion.ne("status", UploadFile.DELETED);
         } else {
@@ -116,7 +117,7 @@ public class UploadFileService extends ServiceImpl<UploadFileMapper, UploadFile>
         if (!updated) {
             throw new BusinessException("图片状态已变化，无法删除");
         }
-        deleteFileAfterCommit(target, publicPath);
+        deleteFileAfterCommit(metadata.getPath());
     }
 
     public void bindBlogImages(String imageList, Long uploaderId) {
@@ -144,24 +145,39 @@ public class UploadFileService extends ServiceImpl<UploadFileMapper, UploadFile>
         }
     }
 
-    private void deleteFileAfterCommit(Path target, String publicPath) {
-        Runnable deletion = () -> {
-            try {
-                Files.deleteIfExists(target);
-            } catch (IOException exception) {
-                log.error("Deleted metadata still has a physical file {}; cleanup is required", publicPath, exception);
-            }
-        };
+    private void deleteFileAfterCommit(String publicPath) {
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-            deletion.run();
+            removeDeletedFile(publicPath);
             return;
         }
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
-                deletion.run();
+                // The transaction still holds its connection; let the worker acknowledge cleanup.
+                removeDeletedFile(publicPath);
             }
         });
+    }
+
+    @Scheduled(fixedDelayString = "${app.upload-cleanup-interval:5s}")
+    public void retryDueDeletions() {
+        for (UploadFile file : baseMapper.findDueDeletions()) {
+            if (removeDeletedFile(file.getPath())) {
+                baseMapper.finishDeletion(file.getId());
+            } else {
+                baseMapper.postponeDeletion(file.getId());
+            }
+        }
+    }
+
+    private boolean removeDeletedFile(String publicPath) {
+        try {
+            Files.deleteIfExists(resolvePublicPath(publicPath));
+            return true;
+        } catch (IOException | RuntimeException failure) {
+            log.warn("Could not clean up deleted upload {}; retrying later", publicPath, failure);
+            return false;
+        }
     }
 
     private void cleanFileIfTransactionRollsBack(Path destination) {
@@ -243,18 +259,19 @@ public class UploadFileService extends ServiceImpl<UploadFileMapper, UploadFile>
         if (!normalized.startsWith("/")) {
             normalized = "/" + normalized;
         }
-        if (!normalized.startsWith("/blogs/")) {
-            throw new IllegalArgumentException("错误的文件名称");
-        }
         Path target = resolvePublicPath(normalized);
-        if (Files.isDirectory(target)) {
-            throw new IllegalArgumentException("错误的文件名称");
-        }
         return "/blogs/" + uploadRoot.relativize(target).toString().replace('\\', '/');
     }
 
     private Path resolvePublicPath(String publicPath) {
-        return resolveRelative(publicPath.substring("/blogs/".length()));
+        if (!publicPath.startsWith("/blogs/") || publicPath.length() == "/blogs/".length()) {
+            throw new IllegalArgumentException("错误的文件名称");
+        }
+        Path target = resolveRelative(publicPath.substring("/blogs/".length()));
+        if (Files.isDirectory(target)) {
+            throw new IllegalArgumentException("错误的文件名称");
+        }
+        return target;
     }
 
     private Path resolveRelative(String relativeName) {

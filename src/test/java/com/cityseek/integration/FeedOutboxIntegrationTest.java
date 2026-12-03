@@ -3,16 +3,20 @@ package com.cityseek.integration;
 import com.cityseek.dto.UserDTO;
 import com.cityseek.dto.request.BlogCreateRequest;
 import com.cityseek.entity.OutboxEvent;
+import com.cityseek.security.UserRole;
 import com.cityseek.service.IBlogService;
+import com.cityseek.service.IFollowService;
 import com.cityseek.utils.UserHolder;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
@@ -30,6 +34,50 @@ class FeedOutboxIntegrationTest extends ContainerIntegrationTest {
     private JdbcTemplate jdbcTemplate;
     @Autowired
     private StringRedisTemplate redisTemplate;
+    @Autowired
+    private IFollowService follows;
+    @Autowired
+    private TransactionTemplate transactions;
+
+    @Test
+    void commonAndIndividualFollowsReadOnlyCommittedRelationsDespiteLegacyRedisData() {
+        long viewer = 4, peer = 5, author = 1;
+        jdbcTemplate.update("INSERT INTO tb_follow (user_id, follow_user_id) VALUES (?, ?)", peer, author);
+        // An upgraded Redis instance may retain a false positive and omit a real follow.
+        redisTemplate.opsForSet().add("follows:" + viewer, "2");
+        redisTemplate.opsForSet().add("follows:" + peer, "2");
+        UserDTO user = new UserDTO();
+        user.setId(viewer);
+        UserHolder.saveUser(user);
+        try {
+            transactions.executeWithoutResult(tx -> {
+                follows.follow(author, true);
+                tx.setRollbackOnly();
+            });
+            assertEquals(false, follows.isFollow(author).getData());
+            assertEquals(List.of(), follows.followCommons(peer).getData());
+
+            follows.follow(author, true);
+            follows.follow(author, true);
+            transactions.executeWithoutResult(tx -> {
+                follows.follow(author, false);
+                tx.setRollbackOnly();
+            });
+            assertEquals(true, follows.isFollow(author).getData());
+            List<?> common = (List<?>) follows.followCommons(peer).getData();
+            assertEquals(1, common.size());
+            UserDTO profile = (UserDTO) common.get(0);
+            assertEquals(author, profile.getId());
+            assertEquals(UserRole.ADMIN, profile.getRole());
+            assertEquals("小鱼同学", profile.getNickName());
+
+            follows.follow(author, false);
+            assertEquals(false, follows.isFollow(author).getData());
+            assertEquals(List.of(), follows.followCommons(peer).getData());
+        } finally {
+            UserHolder.removeUser();
+        }
+    }
 
     @Test
     void publishesFeedThroughRecoverableIdempotentOutbox() {

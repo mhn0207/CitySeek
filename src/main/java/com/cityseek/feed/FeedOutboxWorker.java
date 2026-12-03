@@ -49,9 +49,14 @@ public class FeedOutboxWorker {
             return;
         }
         try {
-            List<OutboxEvent> events = outboxEventService.claimBatch(
-                    batchSize, maxRetries, leaseDuration, instanceId);
-            events.forEach(this::process);
+            // This worker has one execution slot. Start each lease when that slot is free.
+            for (int processed = 0; processed < Math.max(1, batchSize); processed++) {
+                List<OutboxEvent> events = outboxEventService.claimBatch(1, maxRetries, leaseDuration, instanceId);
+                if (events.isEmpty()) {
+                    break;
+                }
+                process(events.get(0));
+            }
         } catch (RuntimeException exception) {
             log.warn("Feed outbox polling failed", exception);
         } finally {
