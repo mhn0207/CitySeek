@@ -15,9 +15,9 @@ import com.cityseek.mapper.UserMapper;
 import com.cityseek.security.UserRole;
 import com.cityseek.service.IUserInfoService;
 import com.cityseek.service.IUserService;
+import com.cityseek.service.LoginCodeSender;
 import com.cityseek.utils.RegexUtils;
 import com.cityseek.utils.UserHolder;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.connection.BitFieldSubCommands;
@@ -27,10 +27,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import jakarta.annotation.Resource;
+import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -44,16 +46,21 @@ import static com.cityseek.utils.SystemConstants.USER_NICK_NAME_PREFIX;
  *
  * @since 2021-12-22
  */
-@Slf4j
 @Service
 public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IUserService {
 
-    private static final DefaultRedisScript<Long> LOGIN_CODE_CONSUME_SCRIPT;
+    private static final SecureRandom CODE_RANDOM = new SecureRandom();
+    private static final int MAX_CODE_FAILURES = 5;
+    private static final String LOGIN_CODE_FAILURES_KEY = "login:code:failures:";
+    private static final DefaultRedisScript<Long> LOGIN_CODE_ISSUE_SCRIPT = codeScript("login-code-issue.lua");
+    private static final DefaultRedisScript<Long> LOGIN_CODE_CANCEL_SCRIPT = codeScript("login-code-cancel.lua");
+    private static final DefaultRedisScript<Long> LOGIN_CODE_CONSUME_SCRIPT = codeScript("login-code-consume.lua");
 
-    static {
-        LOGIN_CODE_CONSUME_SCRIPT = new DefaultRedisScript<>();
-        LOGIN_CODE_CONSUME_SCRIPT.setLocation(new ClassPathResource("login-code-consume.lua"));
-        LOGIN_CODE_CONSUME_SCRIPT.setResultType(Long.class);
+    private static DefaultRedisScript<Long> codeScript(String resource) {
+        DefaultRedisScript<Long> script = new DefaultRedisScript<>();
+        script.setLocation(new ClassPathResource(resource));
+        script.setResultType(Long.class);
+        return script;
     }
 
     @Resource
@@ -62,6 +69,9 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
     @Resource
     private IUserInfoService userInfoService;
 
+    @Resource
+    private LoginCodeSender loginCodeSender;
+
     @Override
     public Result sendCode(String phone) {
         // 1.校验手机号
@@ -69,20 +79,22 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             // 2.如果不符合，返回错误信息
             return Result.fail("手机号格式错误！");
         }
-        Boolean allowed = stringRedisTemplate.opsForValue().setIfAbsent(
-                LOGIN_CODE_COOLDOWN_KEY + phone, "1", LOGIN_CODE_COOLDOWN_TTL, TimeUnit.SECONDS);
-        if (!Boolean.TRUE.equals(allowed)) {
+        if (!loginCodeSender.isEnabled()) {
+            return Result.fail("验证码发送渠道尚未配置，请联系管理员");
+        }
+        String code = String.format(Locale.ROOT, "%06d", CODE_RANDOM.nextInt(1_000_000));
+        String requestToken = UUID.randomUUID().toString(true);
+        List<String> keys = List.of(LOGIN_CODE_KEY + phone, LOGIN_CODE_COOLDOWN_KEY + phone,
+                LOGIN_CODE_FAILURES_KEY + phone);
+        Long allowed = stringRedisTemplate.execute(LOGIN_CODE_ISSUE_SCRIPT, keys, requestToken, code,
+                LOGIN_CODE_COOLDOWN_TTL.toString(), Long.toString(TimeUnit.MINUTES.toSeconds(LOGIN_CODE_TTL)));
+        if (!Long.valueOf(1).equals(allowed)) {
             return Result.fail("请求过于频繁，请稍后再试");
         }
-        // 3.符合，生成验证码
-        String code = RandomUtil.randomNumbers(6);
-
-        // 4.保存验证码到 session
-        stringRedisTemplate.opsForValue().set(LOGIN_CODE_KEY + phone, code, LOGIN_CODE_TTL, TimeUnit.MINUTES);
-
-        // 5.发送验证码
-        log.debug("发送短信验证码成功，验证码：{}", code);
-        // 返回ok
+        if (!loginCodeSender.send(phone, code)) {
+            stringRedisTemplate.execute(LOGIN_CODE_CANCEL_SCRIPT, keys, requestToken);
+            return Result.fail("验证码发送失败，请稍后重试");
+        }
         return Result.ok();
     }
 
@@ -98,8 +110,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         String code = loginForm.getCode();
         Long codeConsumed = stringRedisTemplate.execute(
                 LOGIN_CODE_CONSUME_SCRIPT,
-                List.of(LOGIN_CODE_KEY + phone),
-                code
+                List.of(LOGIN_CODE_KEY + phone, LOGIN_CODE_FAILURES_KEY + phone),
+                code, Integer.toString(MAX_CODE_FAILURES)
         );
         if (!Long.valueOf(1L).equals(codeConsumed)) {
             return Result.fail("验证码错误");
@@ -132,7 +144,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             stringRedisTemplate.delete(tokenKey);
             throw new IllegalStateException("登录状态创建失败");
         }
-        stringRedisTemplate.delete(LOGIN_CODE_COOLDOWN_KEY + phone);
 
         // 8.返回token
         return Result.ok(token);
@@ -156,13 +167,14 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         UserDTO currentUser = UserHolder.getUser();
         Long userId = currentUser.getId();
 
-        User user = new User()
-                .setId(userId)
-                .setNickName(profile.getNickName().trim());
-        if (profile.getIcon() != null) {
-            user.setIcon(profile.getIcon().trim());
-        }
-        if (!updateById(user)) {
+        String nickName = profile.getNickName().trim();
+        String icon = profile.getIcon() == null ? null : profile.getIcon().trim();
+        boolean updated = lambdaUpdate()
+                .eq(User::getId, userId)
+                .set(User::getNickName, nickName)
+                .set(icon != null, User::getIcon, icon)
+                .update();
+        if (!updated) {
             return Result.fail("用户不存在或资料更新失败");
         }
 
@@ -176,15 +188,17 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             throw new IllegalStateException("用户详情保存失败");
         }
 
-        currentUser.setNickName(user.getNickName());
-        if (profile.getIcon() != null) {
-            currentUser.setIcon(user.getIcon());
+        currentUser.setNickName(nickName);
+        if (icon != null) {
+            currentUser.setIcon(icon);
         }
         String token = normalizeToken(authorization);
         if (token != null && !token.isBlank()) {
             Map<String, String> tokenFields = new HashMap<>();
             tokenFields.put("nickName", currentUser.getNickName());
-            tokenFields.put("icon", currentUser.getIcon() == null ? "" : currentUser.getIcon());
+            if (icon != null) {
+                tokenFields.put("icon", icon);
+            }
             stringRedisTemplate.opsForHash().putAll(LOGIN_USER_KEY + token, tokenFields);
         }
         return Result.ok(currentUser);

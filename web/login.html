@@ -33,7 +33,6 @@
         </el-input>
         <div style="text-align: center; color: #8c939d;margin: 5px 0">未注册的手机号码验证后自动创建账户</div>
         <el-button @click="login" style="width: 100%; background-color:#f63; color: #fff;">登录</el-button>
-        <div style="text-align: right; color:#333333; margin: 5px 0"><a href="/login2.html">密码登录</a></div>
       </div>
       <div class="login-radio">
         <div>
@@ -96,24 +95,28 @@
           this.$message.error("手机号不能为空");
           return;
         }
-        // 发送验证码
+        if (this.disabled) return;
+        this.disabled = true;
         axios.post("/user/code", null, {params: {phone: this.form.phone}})
-          .then(() => {})
+          .then(() => {
+            this.$message.success("验证码请求已受理");
+            let remaining = 60;
+            this.codeBtnMsg = remaining + "秒后可重发";
+            const timer = setInterval(() => {
+              remaining--;
+              if (remaining > 0) {
+                this.codeBtnMsg = remaining + "秒后可重发";
+                return;
+              }
+              clearInterval(timer);
+              this.disabled = false;
+              this.codeBtnMsg = "发送验证码";
+            }, 1000);
+          })
           .catch(err => {
-            console.log(err);
+            this.disabled = false;
             this.$message.error(err)
           });
-        // 禁用按钮
-        this.disabled = true;
-        // 按钮倒计时
-        let i = 60;
-        this.codeBtnMsg = (i--) + '秒后可重发'
-        let taskId = setInterval(() => this.codeBtnMsg = (i--) + '秒后可重发', 1000);
-        setTimeout(() => {
-          this.disabled = false;
-          clearInterval(taskId);
-          this.codeBtnMsg = "发送验证码";
-        }, 59000)
       }
     }
   })

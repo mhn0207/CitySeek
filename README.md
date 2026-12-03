@@ -45,7 +45,7 @@ CitySeek 是一个前后端完整的本地生活项目，覆盖商铺检索、�
 | 高并发秒杀 | Lua 原子预检与扣库存、Redis Stream 异步削峰、Redisson 用户锁、MySQL 条件扣库存与唯一索引 |
 | 故障恢复 | `XAUTOCLAIM` 自动接管 Pending、有限重试、幂等补偿、有界 DLQ、`PENDING/SUCCESS/FAILED` 状态查询 |
 | Feed 可靠投递 | Blog 与 Outbox 同事务写入，Worker 使用租约、claim token 条件更新、分页与 Redis Pipeline 幂等投递 |
-| 缓存与检索 | 缓存空值防穿透，互斥锁/逻辑过期防击穿，Redis GEO 5 公里范围检索及全量对账 |
+| 缓存与检索 | 商铺详情缓存空值，同一热门键互斥回源。Redis GEO 支持 5 公里内检索、首次自动建索引和在线重建 |
 | 安全与权限 | 默认鉴权、显式公开接口、简单 RBAC、验证码频控与原子消费、上传文件所有权校验 |
 | 工程质量 | Docker Compose 一键部署、Testcontainers 真实依赖测试、Prometheus 指标、健康检查与 HTTP 压测 |
 
@@ -86,7 +86,8 @@ sequenceDiagram
     Client->>API: 提交秒杀请求
     API->>Redis: 原子校验时间、库存、一人一单
     Redis->>Stream: 写入订单消息与 PENDING 状态
-    Redis-->>API: 返回受理结果
+    Redis-->>API: 返回预扣结果
+    API->>MySQL: 保存受理凭据
     API-->>Client: 返回字符串订单 ID
     Worker->>Stream: 消费或接管 Pending 消息
     Worker->>MySQL: 事务扣库存并创建订单
@@ -94,7 +95,7 @@ sequenceDiagram
     Client->>API: 轮询订单状态
 ```
 
-秒杀请求成功只代表系统已经受理，最终结果由状态查询接口返回。订单 ID 在 JSON 中按字符串输出，避免 JavaScript 对 64 位整数的精度丢失。
+秒杀请求完成库存预扣、消息登记和 MySQL 凭据写入后返回受理单号。消费者从消息入队起就能并行落单，因此订单也可能在 HTTP 响应前完成。客户端用字符串订单 ID 查询最终结果，首次响应丢失时可按券找回。Redis 秒杀数据丢失时，可在停写维护期间凭 MySQL 记录补单和重建库存。 [恢复条件、操作与对账](docs/SECKILL_RECOVERY.md)
 
 ### 一致性与恢复策略
 
@@ -137,9 +138,9 @@ sequenceDiagram
 
 环境要求：Docker Engine 24+、Docker Compose v2。
 
+解压本轮源码包，在含 `compose.yaml` 的目录执行下面的命令。使用 Git 分支的读者可先确认检出的版本包含 `scripts/demo-seckill.py` 和 `V12__retry_deleted_uploads.sql`。需要体验登录时，启动前按[手机验证码登录](#手机验证码登录)选择本机演示或短信网关。
+
 ```bash
-git clone https://github.com/mhn0207/CitySeek.git
-cd CitySeek
 cp .env.example .env
 docker compose up -d --build
 ```
@@ -157,7 +158,7 @@ docker compose up -d --build
 | --- | --- |
 | Web 前端 | <http://localhost:8080> |
 | 后端 API | <http://127.0.0.1:8081> |
-| 健康检查 | <http://127.0.0.1:8081/actuator/health> |
+| 就绪检查（初始化完成、MySQL 和 Redis 可用） | <http://127.0.0.1:8081/actuator/health/readiness> |
 
 ```bash
 # 查看容器状态
@@ -197,15 +198,46 @@ mvn spring-boot:run
 
 </details>
 
-### 获取本地验证码
+### 手机验证码登录
 
-项目未接入真实短信平台。开发环境可将 `.env` 中的日志级别改为：
+默认配置 `LOGIN_CODE_MODE=disabled` 会在请求验证码时提示渠道尚未配置。本机演示可在 `.env` 设置以下值，并执行 `docker compose up -d --build app web`。
 
 ```dotenv
-APP_LOG_LEVEL=debug
+LOGIN_CODE_MODE=local
+WEB_BIND_ADDRESS=127.0.0.1
 ```
 
-请求验证码后，通过 `docker compose logs app` 查看验证码。生产环境必须接入真实短信服务，并禁止在日志中输出验证码。
+在登录页面输入测试手机号 `13800138000` 并点击“发送验证码”，然后在项目目录执行以下命令读取六位验证码。此示例使用默认 Redis 数据库 0，更换 `REDIS_DATABASE` 后请同步修改 `-n` 的值。验证码有效期为两分钟。
+
+```sh
+docker compose exec redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli -n 0 --raw GET login:code:13800138000'
+```
+
+实际发送短信时，部署方需提供可调用短信服务商的网关。在 `.env` 中将 `LOGIN_CODE_MODE` 设为 `webhook`，配置 `LOGIN_CODE_WEBHOOK_URL` 和 `LOGIN_CODE_WEBHOOK_TOKEN` 并重新创建应用容器。CitySeek 通过 HTTPS POST 提交 JSON `{"phone":"13800138000","code":"123456"}`，请求携带 `Authorization: Bearer <token>`。网关校验令牌、受理短信后返回 2xx。连接超时三秒，响应超时五秒，重定向也按失败处理。发送失败会撤销该次验证码，用户可重新请求。网关需保护令牌与短信内容，并避免将验证码写入日志。
+
+### 从空库演示秒杀
+
+在仓库根目录打开 PowerShell。下面使用独立的本机 Compose 项目和端口，首次运行会创建演示数据卷。需安装 Docker Compose 和 Python 3.9 或更高版本。
+
+```powershell
+$env:COMPOSE_PROJECT_NAME = 'cityseek-demo'
+$env:WEB_BIND_ADDRESS = '127.0.0.1'
+$env:WEB_PORT = '18080'
+$env:APP_PORT = '18081'
+$env:LOGIN_CODE_MODE = 'local'
+docker compose up -d --build --wait --wait-timeout 240
+python -X utf8 scripts/demo-seckill.py
+```
+
+脚本使用初始化库中的管理员登录，在 1 号商铺创建库存为 2 的限时券，然后以普通用户下单、找回订单号并重复提交。看到 `PASS: SUCCESS, duplicate rejected, order recovered, MySQL orders=1, MySQL/Redis stock=1/1` 就完成了接口和库存核对。
+
+现场想从浏览器点击抢购，可以改跑下面的命令。它打印券名和商铺详情页地址。用普通测试手机号登录，按上节方法在同一 Compose 项目读取验证码，打开打印出的详情页，点击对应券，等待页面显示订单成功。用完执行 `docker compose stop`，可保留这次演示数据。
+
+```powershell
+python -X utf8 scripts/demo-seckill.py --prepare-only
+```
+
+每份验证码最多允许 5 次错误校验，重新签发会重置次数。本机和 Compose 的 Nginx 入口对同一来源地址的发码、登录请求合计限制为每分钟 30 次，允许突发 10 次，超限返回 HTTP 429。直接访问后端时，手机号发送冷却和每份验证码的校验次数仍然生效。
 
 ## 配置说明
 
@@ -218,6 +250,8 @@ APP_LOG_LEVEL=debug
 | `DB_USERNAME` / `DB_PASSWORD` | `root` / 空 | MySQL 凭据 |
 | `REDIS_HOST` / `REDIS_PORT` | `127.0.0.1` / `6379` | Redis 地址 |
 | `REDIS_PASSWORD` | 空 | Redis 密码 |
+| `LOGIN_CODE_MODE` | `disabled` | 设为 `local` 启用本机演示，设为 `webhook` 向短信网关投递 |
+| `LOGIN_CODE_WEBHOOK_URL` / `LOGIN_CODE_WEBHOOK_TOKEN` | 空 | 使用 webhook 时必填的 HTTPS 地址和 Bearer 令牌 |
 | `IMAGE_UPLOAD_DIR` | `./data/images` | 图片存储目录 |
 | `REDIS_STREAM_CONSUMER` | `cityseek-consumer` | Stream 消费者名称前缀，每个应用实例须使用唯一前缀 |
 | `REDIS_STREAM_CONSUMER_CONCURRENCY` | `4` | 每个应用实例的订单消费者数量 |
@@ -226,10 +260,11 @@ APP_LOG_LEVEL=debug
 | `REDIS_PENDING_RECOVERY_INTERVAL` | `5s` | Pending 消息扫描间隔 |
 | `REDIS_DLQ_MAX_LENGTH` | `10000` | 订单 DLQ 近似最大长度 |
 | `FEED_OUTBOX_ENABLED` | `true` | 是否启用 Feed Outbox Worker |
+| `FEED_OUTBOX_BATCH_SIZE` | `10` | 每轮最多处理的事件数；串行 Worker 空闲时领取下一条 |
 | `FEED_OUTBOX_LEASE_DURATION` | `30s` | Outbox 处理租约 |
 | `APP_LOG_LEVEL` | `info` | 项目日志级别 |
 
-更多参数见 [`application.yaml`](src/main/resources/application.yaml)。
+表中的应用参数由 Spring Boot 读取。使用 Compose 时，`.env` 中的值需要通过 `app.environment` 传入容器才会生效。例如调整 Feed 批量大小时，可在 Compose 的 `app.environment` 中设置 `FEED_OUTBOX_BATCH_SIZE` 后重建应用容器。 [应用参数](src/main/resources/application.yaml) · [容器环境](compose.yaml)
 
 ## 核心接口
 
@@ -260,17 +295,19 @@ APP_LOG_LEVEL=debug
 | POST | `/shop/geo/reconcile` | 管理员 | 重建商铺 GEO |
 | GET | `/blog/hot` | 公开 | 热门笔记 |
 | POST | `/blog` | 登录 | 发布笔记 |
-| GET | `/blog/of/follow` | 登录 | 关注 Feed 滚动分页 |
+| GET | `/blog/of/follow` | 登录 | 首次传当前毫秒时间戳作为 `lastId`、`offset=0`。下一页的 `lastId` 取响应中的 `minTime`，`offset` 取响应中的同名字段，直到 `hasMore=false` |
+| PUT | `/follow/{id}/{isFollow}` | 登录 | `true` 关注指定用户，目标不存在返回 404；`false` 取消关注，可清理历史无效关系。重复关注已有用户或重复取消均成功 |
 | POST | `/voucher/seckill` | 管理员 | 新增秒杀券 |
 | POST | `/voucher-order/seckill/{id}` | 登录 | 提交秒杀订单 |
 | GET | `/voucher-order/status/{id}` | 登录 | 查询订单处理状态 |
+| GET | `/voucher-order/mine/voucher/{id}` | 登录 | 按券找回当前用户的订单号，首次下单响应超时后可继续查询 |
 | POST | `/upload/blog` | 登录 | 上传笔记图片 |
 | GET | `/admin/outbox?status=FAILED` | 管理员 | 查询失败 Outbox 事件 |
 | POST | `/admin/outbox/{id}/replay` | 管理员 | 重放 Outbox 事件 |
 
 </details>
 
-未标记 `@PublicEndpoint` 的控制器方法默认要求登录；管理接口额外通过 `@RequireRole(ADMIN)` 限制权限。
+未标记 `@PublicEndpoint` 的控制器方法默认要求登录。管理接口通过 `@RequireRole(ADMIN)` 校验角色。使用管理员会话的请求会按用户主键复核 MySQL 当前角色。管理员降级后，同一会话在下一次请求即按普通用户处理，包括运维接口与图片管理。已经完成授权的在途请求可以继续执行。游客和普通用户会话无需为此查询角色；普通用户升为管理员后需重新登录以取得管理权限。
 
 ## Redis 数据设计
 
@@ -280,16 +317,27 @@ APP_LOG_LEVEL=debug
 | `login:token:{token}` | Hash | 用户会话 |
 | `cache:shop:{id}` | String | 商铺缓存 |
 | `shop:geo:{typeId}` | GEO | 分类商铺坐标 |
-| `blog:liked:{blogId}` | ZSet | 笔记点赞用户与时间 |
+| `blog:liked:{blogId}` | ZSet | 升级时导入 MySQL 的历史点赞用户与时间 |
 | `feed:{userId}` | ZSet | 用户关注动态 |
 | `sign:{userId}:{yyyyMM}` | Bitmap | 月度签到 |
 | `seckill:stock:{voucherId}` | String | 秒杀库存 |
 | `seckill:order:{voucherId}` | Set | 已下单用户 |
+| `seckill:order-id:{voucherId}:{userId}` | String | 当前用户按券找回受理单号 |
 | `seckill:order:status:{orderId}` | Hash | 订单受理状态 |
 | `stream.orders` | Stream | 秒杀订单消息 |
 | `stream.orders.dlq` | Stream | 失败订单死信消息 |
 
-应用启动时会补齐关注关系、秒杀时间、缺失库存与历史下单标记。GEO 由管理员对账接口分页、Pipeline 重建，避免启动线程逐条全量写入。
+关注、取关、共同关注和 Feed 的粉丝查询都使用 MySQL 的 `tb_follow`。升级后旧 `follows:*` 集合可以保留，程序只读取数据库中已提交的关注关系。V11 添加 `(follow_user_id, id)` 索引，支持按作者和上一页末尾 ID 查询下一批粉丝。 [多作者分页执行计划与复现实验](docs/performance/2026-12-03-follower-page-index.md)
+
+应用启动时会补齐秒杀活动与历史下单标记。秒杀券的发布状态随数据库事务持久化，后台会重试未完成的发布，同时保留 Redis 已预扣的库存。已有 CitySeek 数据库按版本顺序执行尚未应用的迁移。V8 为商铺新增 `(type_id, x)` 联合索引，供附近查询回退到 MySQL 时按类型和经度筛选。新库初始化脚本已包含相应结构。
+
+V9 建立秒杀受理凭据表，V10 建立商铺详情缓存待失效表。商铺更新与待失效记录在同一数据库事务提交，提交后立即删除详情缓存，失败时后台重试。首次启动按商铺主键分批构建临时 GEO 索引并原子发布。管理员也可以在线重建。商铺列表支持距离、人气（评论数）和评分排序。
+
+V12 在上传记录中登记待清理时间，并为旧库已标记删除的图片补记待办。删除提交后，新的 `/blogs/` 读取会检查记录，已删除图片返回 404。应用立即尝试删除文件，后台每 5 秒检查到期待办，失败的单个文件 30 秒后重试。物理清理使用应用的上传目录，部署多个实例时须挂载同一图片存储。
+
+点赞使用 MySQL 的 `tb_blog_like`，每个用户和笔记的组合唯一。成员关系与笔记计数在同一事务中更新。页面使用 `PUT /blog/like/{id}?liked=true|false` 显式设置状态，重复请求可以安全重试。旧客户端省略参数时保留切换语义。
+
+已有 CitySeek 数据库以初始提交 `168448d` 的结构为升级基线。迁移前先备份、停止接单、排空旧版本的订单消息并停止所有旧版写入，保留原 Redis 数据，再顺序执行尚未应用的脚本。直接迁入原始课程数据库时，需要先核对历史重复数据、订单唯一键 `(user_id, voucher_id)` 和关注唯一键 `(user_id, follow_user_id)`。V7 标记旧笔记，应用启动时分批导入能从 Redis 识别的点赞人，并保留只有计数的历史点赞。每篇笔记单独提交，重启可以继续导入。
 
 ## 测试与压测
 
@@ -297,9 +345,14 @@ APP_LOG_LEVEL=debug
 
 ```bash
 mvn test
+node --test "src/test/web/*.test.*"
 ```
 
 测试覆盖请求校验、权限拦截、缓存逻辑、图片所有权、GEO 类型迁移、Feed Outbox 幂等与租约 token 校验、秒杀可靠性等场景。集成测试使用 Testcontainers 启动 MySQL 8.0.36 和 Redis 7.2。
+
+V12 工作区在独立副本执行 `mvn -B -ntp clean test`，78 项通过，其中 42 项使用真实 MySQL 和 Redis，零跳过。另有 10 项前端测试通过。已有 V10 库升级后与新建库的 15 张表定义一致。 [V12 验证、演示与复审记录](docs/performance/2026-12-03-v12-verification.md)
+
+2026-12-03 的 V10 工作区快照在独立副本中通过 73 项 Java 测试，其中 38 项使用真实 MySQL 和 Redis，零跳过。另有 10 项前端测试通过。该快照还验证了空库启动、浏览器抢购、两个旧库升级和秒杀压测。 [V10 验证与逐项压测结果](docs/performance/2026-12-03-workspace-verification.md)
 
 2026-11-05 重新执行 `mvn -B test`：**27 tests，0 failures，0 errors，0 skipped**，包含 8 个真实 MySQL/Redis 容器用例。[逐类统计](docs/performance/2026-11-05-regression.txt)留存了本轮结果。该统计不包含需显式指定的 HTTP 压测 `VoucherSeckillLoadIT`；Docker 不可用时容器测试会跳过，因此验收时需要同时检查 `Skipped` 数量。
 
@@ -312,6 +365,8 @@ mvn -Dtest=VoucherOrderReliabilityIntegrationTest test
 ```
 
 ### HTTP 并发压测
+
+当前检出版本的可运行入口为下方的 `VoucherSeckillLoadIT`。2026-11-25 的单实例 Compose 对照使用提交 `58923ec`，包含 500 个虚拟用户抢 200 张券、5,000 粉丝的 Feed 投递，以及 10 万商铺的混合读。报告按各自环境统计入口响应和成功可见耗时。 [历史报告](docs/performance/2026-11-25-compose-benchmark.md) · [逐轮数据与脚本](docs/performance/2026-11-25-evidence.zip)
 
 ```bash
 mvn -B -Dtest=VoucherSeckillLoadIT \
@@ -371,10 +426,10 @@ CitySeek/
 
 ## 已知边界
 
-- 验证码目前仅写入开发日志，未接入真实短信服务；
+- 生产短信投递需部署方配置 HTTPS 网关及其短信服务商账户；
 - 前端为 Vue 2 静态页面，适合演示与联调，尚未迁移到现代构建工具链；
 - 图片默认存储在本地目录，生产环境建议替换为对象存储；
-- 主订单 Stream 不自动裁剪，生产部署需要根据 Pending/ACK 水位制定安全清理策略；
+- 后台按消费组进度裁剪旧订单消息。最早的待确认消息长期阻塞会保留后续历史，上线时需监控堆积并排查失败订单。 [清理边界与人工核对](docs/SECKILL_RECOVERY.md)
 - 压测数据来自单机开发环境，正式容量规划需要结合目标硬件重新测试。
 
 进一步的实现记录和演进建议见 [`docs/PROJECT_IMPROVEMENT_PLAN.md`](docs/PROJECT_IMPROVEMENT_PLAN.md)。

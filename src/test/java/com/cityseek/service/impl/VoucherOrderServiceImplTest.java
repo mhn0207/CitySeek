@@ -1,7 +1,10 @@
 package com.cityseek.service.impl;
 
 import com.baomidou.mybatisplus.extension.conditions.update.UpdateChainWrapper;
+import com.cityseek.dto.UserDTO;
 import com.cityseek.entity.SeckillVoucher;
+import com.cityseek.service.SeckillReceiptStore;
+import com.cityseek.utils.UserHolder;
 import com.cityseek.entity.VoucherOrder;
 import com.cityseek.mapper.VoucherOrderMapper;
 import com.cityseek.metrics.VoucherOrderMetrics;
@@ -14,9 +17,13 @@ import org.junit.jupiter.api.Test;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.domain.Range;
 import org.springframework.data.redis.connection.stream.MapRecord;
+import org.springframework.data.redis.connection.stream.PendingMessage;
+import org.springframework.data.redis.connection.stream.PendingMessages;
 import org.springframework.data.redis.connection.stream.RecordId;
 import org.springframework.data.redis.core.StreamOperations;
+import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -35,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -52,10 +60,12 @@ import static org.mockito.Mockito.when;
 class VoucherOrderServiceImplTest {
 
     private VoucherOrderServiceImpl service;
+    private SeckillReceiptStore receipts;
     private ISeckillVoucherService seckillVoucherService;
     private UpdateChainWrapper<SeckillVoucher> updateChain;
     private StringRedisTemplate stringRedisTemplate;
     private StreamOperations<String, Object, Object> streamOperations;
+    private HashOperations<String, Object, Object> hashOperations;
     private ValueOperations<String, String> valueOperations;
     private RedisStreamPendingClaimer pendingClaimer;
     private SimpleMeterRegistry meterRegistry;
@@ -71,6 +81,7 @@ class VoucherOrderServiceImplTest {
         RLock lock = mock(RLock.class);
         stringRedisTemplate = mock(StringRedisTemplate.class);
         streamOperations = mock(StreamOperations.class);
+        hashOperations = mock(HashOperations.class);
         valueOperations = mock(ValueOperations.class);
         TransactionTemplate transactionTemplate = mock(TransactionTemplate.class);
         pendingClaimer = mock(RedisStreamPendingClaimer.class);
@@ -89,9 +100,11 @@ class VoucherOrderServiceImplTest {
         when(lock.isHeldByCurrentThread()).thenReturn(true);
 
         when(stringRedisTemplate.opsForStream()).thenReturn(streamOperations);
+        when(stringRedisTemplate.opsForHash()).thenReturn(hashOperations);
+        when(hashOperations.get(anyString(), eq("status"))).thenReturn("PENDING");
         when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
         when(stringRedisTemplate.execute(any(DefaultRedisScript.class), anyList(),
-                any(), any(), any(), any(), any())).thenReturn(1L);
+                any(), any(), any(), any(), any(), any())).thenReturn(1L);
 
         when(transactionTemplate.execute(any())).thenAnswer(invocation -> {
             TransactionCallback<?> callback = invocation.getArgument(0);
@@ -106,11 +119,29 @@ class VoucherOrderServiceImplTest {
         ReflectionTestUtils.setField(service, "pendingClaimer", pendingClaimer);
         ReflectionTestUtils.setField(service, "metrics", metrics);
         ReflectionTestUtils.setField(service, "baseMapper", voucherOrderMapper);
+        receipts = mock(SeckillReceiptStore.class);
+        ReflectionTestUtils.setField(service, "receipts", receipts);
         ReflectionTestUtils.setField(service, "consumerName", "cityseek-consumer");
         ReflectionTestUtils.setField(service, "pendingMinIdle", Duration.ofSeconds(30));
         ReflectionTestUtils.setField(service, "pendingRecoveryInterval", Duration.ofSeconds(5));
         ReflectionTestUtils.setField(service, "pendingBatchSize", 20);
         ReflectionTestUtils.setField(service, "dlqMaxLength", 10000L);
+    }
+
+    @Test
+    void doesNotConfirmAdmissionWhenTheDurableReceiptWriteFails() {
+        when(stringRedisTemplate.execute(any(DefaultRedisScript.class), anyList(),
+                any(), any(), any(), any())).thenReturn(0L);
+        doThrow(new IllegalStateException("receipt unavailable")).when(receipts).record(0L, 91L, 7L);
+        UserDTO buyer = new UserDTO();
+        buyer.setId(91L);
+        UserHolder.saveUser(buyer);
+        try {
+            assertThrows(IllegalStateException.class, () -> service.seckillVoucher(7L));
+            assertEquals(0.0, meterRegistry.counter("cityseek.seckill.accepted").count());
+        } finally {
+            UserHolder.removeUser();
+        }
     }
 
     @Test
@@ -185,6 +216,40 @@ class VoucherOrderServiceImplTest {
         verify(stringRedisTemplate).delete("stream.orders:retry:4-0");
         verify(streamOperations).acknowledge("stream.orders", "g1", RecordId.of("4-0"));
         assertEquals(0.0, meterRegistry.counter("cityseek.order.persisted").count());
+    }
+
+    @Test
+    void delayedDeliveryOfCompensatedOrderOnlyAcknowledgesTheMessage() {
+        MapRecord<String, Object, Object> record = MapRecord.<String, Object, Object>create(
+                "stream.orders", Map.of("id", "2004", "userId", "13", "voucherId", "5"))
+                .withId(RecordId.of("5-0"));
+        when(hashOperations.get("seckill:order:status:2004", "status")).thenReturn("FAILED");
+
+        service.processRecord(record, true);
+        service.processRecord(record, false);
+
+        verify(service, never()).save(any(VoucherOrder.class));
+        verify(updateChain, never()).update();
+        verify(streamOperations, times(2)).acknowledge("stream.orders", "g1", RecordId.of("5-0"));
+    }
+
+    @Test
+    void missingStatusChecksStreamRecordBeforeProcessingOldDeliveries() {
+        var record = MapRecord.<String, Object, Object>create(
+                        "stream.orders", Map.of("id", "2005", "userId", "14", "voucherId", "5"))
+                .withId(RecordId.of("6-0"));
+        when(hashOperations.get("seckill:order:status:2005", "status")).thenReturn(null);
+        PendingMessages pending = mock(PendingMessages.class);
+        when(streamOperations.pending("stream.orders", "g1", Range.closed("6-0", "6-0"), 1L)).thenReturn(pending);
+        when(pending.iterator()).thenReturn(List.<PendingMessage>of().iterator(),
+                List.of(mock(PendingMessage.class)).iterator());
+
+        service.processRecord(record, false);
+        verify(updateChain, never()).update();
+        when(voucherOrderMapper.insert(any(VoucherOrder.class))).thenReturn(1);
+        service.processRecord(record, false);
+        verify(updateChain).update();
+        verify(streamOperations, times(2)).acknowledge("stream.orders", "g1", record.getId());
     }
 
     @Test

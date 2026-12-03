@@ -19,6 +19,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -57,25 +58,39 @@ class BlogServiceImplTest {
 
     @Test
     void accumulatesOffsetAcrossPagesWithTheSameTimestamp() {
-        when(zSetOperations.reverseRangeByScoreWithScores(
-                anyString(), anyDouble(), anyDouble(), anyLong(), anyLong()))
-                .thenReturn(
-                        tuples(tuple("1", 100), tuple("2", 100)),
-                        tuples(tuple("3", 100), tuple("4", 100)),
-                        tuples(tuple("5", 100))
-                );
+        when(zSetOperations.reverseRangeByScoreWithScores("feed:10", 0, 200, 0, 3))
+                .thenReturn(tuples(tuple("1", 100), tuple("2", 100), tuple("3", 100)));
+        when(zSetOperations.reverseRangeByScoreWithScores("feed:10", 0, 100, 2, 3))
+                .thenReturn(tuples(tuple("3", 100), tuple("4", 100), tuple("5", 100)));
+        when(zSetOperations.reverseRangeByScoreWithScores("feed:10", 0, 100, 4, 3))
+                .thenReturn(tuples(tuple("5", 100)));
+        when(zSetOperations.reverseRangeByScoreWithScores("feed:10", 0, 100, 5, 3))
+                .thenReturn(Collections.emptySet());
 
         ScrollResult first = scroll(service.queryBlogOfFollow(200L, 0));
         assertEquals(100L, first.getMinTime());
         assertEquals(2, first.getOffset());
+        assertTrue(first.getList().isEmpty()); // Missing MySQL rows still consume their Redis positions.
+        assertTrue(first.isHasMore());
 
         ScrollResult second = scroll(service.queryBlogOfFollow(first.getMinTime(), first.getOffset()));
         assertEquals(100L, second.getMinTime());
         assertEquals(4, second.getOffset());
+        assertTrue(second.isHasMore());
 
         ScrollResult third = scroll(service.queryBlogOfFollow(second.getMinTime(), second.getOffset()));
         assertEquals(100L, third.getMinTime());
         assertEquals(5, third.getOffset());
+        assertFalse(third.isHasMore());
+
+        // Older clients can keep requesting after the end. They must receive the same empty page.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            ScrollResult end = scroll(service.queryBlogOfFollow(100L, 5));
+            assertEquals(100L, end.getMinTime());
+            assertEquals(5, end.getOffset());
+            assertTrue(end.getList().isEmpty());
+            assertFalse(end.isHasMore());
+        }
     }
 
     @Test
@@ -88,6 +103,7 @@ class BlogServiceImplTest {
 
         assertEquals(99L, result.getMinTime());
         assertEquals(1, result.getOffset());
+        assertFalse(result.isHasMore());
     }
 
     @Test

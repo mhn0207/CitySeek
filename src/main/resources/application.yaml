@@ -44,12 +44,23 @@ management:
   endpoint:
     health:
       show-details: when-authorized
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db,redis
+          show-details: never
+          show-components: never
 mybatis-plus:
   type-aliases-package: com.cityseek.entity
 logging:
   level:
     com.cityseek: ${APP_LOG_LEVEL:info}
 app:
+  login-code:
+    mode: ${LOGIN_CODE_MODE:disabled}
+    webhook-url: ${LOGIN_CODE_WEBHOOK_URL:}
+    webhook-token: ${LOGIN_CODE_WEBHOOK_TOKEN:}
   upload-dir: ${IMAGE_UPLOAD_DIR:./data/images}
   redis:
     initialize-cache: ${REDIS_INITIALIZE_CACHE:true}

@@ -52,6 +52,22 @@
     background-color: #f1f1f1;
     overflow-y: auto;
 }
+.shop-load-more {
+    display: block;
+    margin: 10px auto;
+    min-height: 40px;
+    padding: 0 20px;
+    border: 1px solid #c5c5c5;
+    border-radius: 4px;
+    background-color: #fff;
+    color: #333;
+    font: inherit;
+    cursor: pointer;
+}
+.shop-load-more:disabled {
+    color: #777;
+    cursor: default;
+}
 .shop-box {
     display: flex;
     padding: 10px;

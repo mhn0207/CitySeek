@@ -33,8 +33,19 @@ INSERT INTO `tb_blog` VALUES (6, 10, 1, '杭州周末好去处｜💰50就可以
 INSERT INTO `tb_blog` VALUES (7, 10, 1, '杭州周末好去处｜💰50就可以骑马啦🐎', '/imgs/blogs/blog1.jpg', '杭州周末好去处｜💰50就可以骑马啦🐎', 00000011, 00000000, '2022-01-11 16:05:47', '2022-01-11 16:05:47');
 
 -- ----------------------------
--- Table structure for tb_blog_comments
+-- Likes are imported only for upgrades from the Redis-only schema.
 -- ----------------------------
+ALTER TABLE tb_blog ADD COLUMN likes_imported BOOLEAN NOT NULL DEFAULT TRUE;
+DROP TABLE IF EXISTS tb_blog_like;
+CREATE TABLE tb_blog_like (
+    blog_id BIGINT UNSIGNED NOT NULL,
+    user_id BIGINT UNSIGNED NOT NULL,
+    liked_at BIGINT NOT NULL,
+    PRIMARY KEY (blog_id, user_id),
+    KEY idx_blog_like_time (blog_id, liked_at, user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Table structure for tb_blog_comments
 DROP TABLE IF EXISTS `tb_blog_comments`;
 CREATE TABLE `tb_blog_comments`  (
   `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
@@ -67,7 +78,8 @@ CREATE TABLE `tb_follow`  (
   `follow_user_id` bigint(20) UNSIGNED NOT NULL COMMENT '关联的用户id',
   `create_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   PRIMARY KEY (`id`) USING BTREE,
-  UNIQUE INDEX `uk_follow_user`(`user_id`, `follow_user_id`) USING BTREE
+  UNIQUE INDEX `uk_follow_user`(`user_id`, `follow_user_id`) USING BTREE,
+  INDEX `idx_follow_author_id`(`follow_user_id`, `id`) USING BTREE
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_general_ci ROW_FORMAT = Compact;
 
 -- ----------------------------
@@ -81,16 +93,27 @@ DROP TABLE IF EXISTS `tb_seckill_voucher`;
 CREATE TABLE `tb_seckill_voucher`  (
   `voucher_id` bigint(20) UNSIGNED NOT NULL COMMENT '关联的优惠券的id',
   `stock` int(8) NOT NULL COMMENT '库存',
+  `redis_published` tinyint(1) NOT NULL DEFAULT 0,
   `create_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `begin_time` timestamp NOT NULL COMMENT '生效时间',
   `end_time` timestamp NOT NULL COMMENT '失效时间',
   `update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-  PRIMARY KEY (`voucher_id`) USING BTREE
+  PRIMARY KEY (`voucher_id`) USING BTREE,
+  KEY `idx_seckill_publication` (`redis_published`, `voucher_id`)
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = '秒杀优惠券表，与优惠券是一对一关系' ROW_FORMAT = Compact;
 
 -- ----------------------------
 -- Records of tb_seckill_voucher
 -- ----------------------------
+
+-- ----------------------------
+-- Table structure for tb_shop_cache_invalidation
+-- ----------------------------
+DROP TABLE IF EXISTS `tb_shop_cache_invalidation`;
+CREATE TABLE tb_shop_cache_invalidation (
+    shop_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+    change_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL
+) ENGINE=InnoDB;
 
 -- ----------------------------
 -- Table structure for tb_shop
@@ -113,7 +136,8 @@ CREATE TABLE `tb_shop`  (
   `create_time` timestamp NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `update_time` timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
-  INDEX `foreign_key_type`(`type_id`) USING BTREE
+  INDEX `foreign_key_type`(`type_id`) USING BTREE,
+  INDEX `idx_shop_type_longitude`(`type_id`, `x`) USING BTREE
 ) ENGINE = InnoDB AUTO_INCREMENT = 15 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_general_ci ROW_FORMAT = Compact;
 
 -- ----------------------------
@@ -267,11 +291,13 @@ CREATE TABLE `tb_upload_file` (
   `uploader_id` bigint UNSIGNED NOT NULL,
   `business_type` varchar(32) NOT NULL DEFAULT 'BLOG',
   `status` tinyint NOT NULL DEFAULT 0 COMMENT '0临时 1已绑定 2已删除',
+  `cleanup_after` timestamp(3) NULL DEFAULT NULL,
   `create_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_upload_path` (`path`),
-  KEY `idx_upload_owner` (`uploader_id`, `status`)
+  KEY `idx_upload_owner` (`uploader_id`, `status`),
+  KEY `idx_upload_cleanup` (`cleanup_after`, `id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ----------------------------
@@ -298,3 +324,13 @@ CREATE TABLE `tb_outbox_event` (
   KEY `idx_outbox_processing` (`status`, `processing_deadline`, `create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 SET FOREIGN_KEY_CHECKS = 1;
+
+DROP TABLE IF EXISTS tb_seckill_receipt;
+CREATE TABLE tb_seckill_receipt (
+    order_id BIGINT NOT NULL PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    voucher_id BIGINT UNSIGNED NOT NULL,
+    failure_reason VARCHAR(255) NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_receipt_owner (user_id, voucher_id, order_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

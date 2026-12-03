@@ -24,7 +24,17 @@ axios.interceptors.response.use(function (response) {
   // 一般是服务端异常或者网络异常
   console.log(error)
   const response = error && error.response;
+  if (response && response.status === 429) {
+    return Promise.reject("请求过于频繁，请稍后再试");
+  }
   if(response && response.status === 401){
+    const config = error.config || {};
+    if (config.optionalAuth) {
+      if (config.headers && config.headers.authorization === sessionStorage.getItem("token")) {
+        sessionStorage.removeItem("token");
+      }
+      return Promise.reject("请先登录");
+    }
     // 未登录，跳转
     setTimeout(() => {
       location.href = "/login.html"

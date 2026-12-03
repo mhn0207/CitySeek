@@ -1,5 +1,7 @@
 # 秒杀可靠性与压测记录
 
+2026-12-03 的 V10 和 V12 工作区均在返回受理号前向 MySQL 写入凭据。两个快照分别记录了 500 次请求、100 并发下的接口响应、订单落库和成功状态可见时间。11 月的消费者对照实验使用较早版本。 [V12 回归与压测](performance/2026-12-03-v12-verification.md) · [V10 验证](performance/2026-12-03-workspace-verification.md) · [V10 逐项压测输出](performance/2026-12-03-receipt-load.md)
+
 [2026-11-24 多消费者 Docker 复测](performance/2026-11-24-seckill-retest.md)记录了 Windows 宿主机的八轮对照、TCP 建连诊断，以及 Linux Docker 下 500 并发通过的四轮对照。下文保留此前的测量口径与历史数据。
 
 ## 本次测量口径更新（2026-11-05）

@@ -1,13 +1,22 @@
 package com.cityseek.integration;
 
+import com.cityseek.dto.LoginFormDTO;
+import com.cityseek.dto.Result;
 import com.cityseek.security.UserRole;
+import com.cityseek.service.IUserService;
+import com.cityseek.service.LoginCodeSender;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.availability.AvailabilityChangeEvent;
+import org.springframework.boot.availability.ReadinessState;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ApplicationContext;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.net.URI;
@@ -18,10 +27,13 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
-import static com.cityseek.utils.RedisConstants.LOGIN_USER_KEY;
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static com.cityseek.utils.RedisConstants.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "app.login-code.mode=local")
+@AutoConfigureObservability
 @Testcontainers(disabledWithoutDocker = true)
 class AuthorizationIntegrationTest extends ContainerIntegrationTest {
 
@@ -33,6 +45,84 @@ class AuthorizationIntegrationTest extends ContainerIntegrationTest {
     private JdbcTemplate jdbcTemplate;
     @Autowired
     private ObjectMapper objectMapper;
+    @Autowired
+    private ApplicationContext context;
+    @Autowired
+    private IUserService userService;
+    @MockitoSpyBean
+    private LoginCodeSender loginCodeSender;
+
+    @Test
+    void publicReadinessWaitsForInitializationAndOnlyPublishesStatus() throws Exception {
+        HttpClient client = HttpClient.newHttpClient();
+        String base = "http://127.0.0.1:" + port + "/actuator/health";
+        HttpRequest readiness = HttpRequest.newBuilder(URI.create(base + "/readiness")).GET().build();
+        var body = HttpResponse.BodyHandlers.ofString();
+        assertEquals(401, client.send(HttpRequest.newBuilder(URI.create(base)).GET().build(), body).statusCode());
+        seedSession("readiness-user", 2L, UserRole.USER);
+        seedSession("readiness-admin", 1L, UserRole.ADMIN);
+        var metrics = URI.create("http://127.0.0.1:" + port + "/actuator/prometheus");
+        assertEquals(403, client.send(HttpRequest.newBuilder(metrics)
+                .header("Authorization", "Bearer readiness-user").GET().build(), body).statusCode());
+        assertEquals(200, client.send(HttpRequest.newBuilder(metrics)
+                .header("Authorization", "Bearer readiness-admin").GET().build(), body).statusCode());
+        try {
+            AvailabilityChangeEvent.publish(context, ReadinessState.REFUSING_TRAFFIC);
+            assertEquals(503, client.send(readiness, body).statusCode());
+        } finally {
+            AvailabilityChangeEvent.publish(context, ReadinessState.ACCEPTING_TRAFFIC);
+        }
+        var ready = client.send(readiness, body);
+        assertEquals(200, ready.statusCode());
+        assertEquals(objectMapper.readTree("{\"status\":\"UP\"}"), objectMapper.readTree(ready.body()));
+    }
+
+    @Test
+    void failedDeliveryRevokesOnlyTheIssueAndAllowsRetryThenSingleUseLogin() {
+        String phone = "13800138000";
+        doReturn(false).doCallRealMethod().when(loginCodeSender).send(anyString(), anyString());
+        assertFalse(userService.sendCode(phone).getSuccess());
+        assertFalse(redisTemplate.hasKey(LOGIN_CODE_KEY + phone));
+        assertFalse(redisTemplate.hasKey(LOGIN_CODE_COOLDOWN_KEY + phone));
+
+        Result sent = userService.sendCode(phone);
+        assertTrue(sent.getSuccess());
+        assertNull(sent.getData());
+        String code = redisTemplate.opsForValue().get(LOGIN_CODE_KEY + phone);
+        assertNotNull(code);
+        assertTrue(code.matches("[0-9]{6}"));
+        assertFalse(userService.sendCode(phone).getSuccess());
+        LoginFormDTO form = new LoginFormDTO();
+        form.setPhone(phone);
+        form.setCode(code);
+        assertTrue(userService.login(form).getSuccess());
+        assertFalse(userService.login(form).getSuccess());
+    }
+
+    @Test
+    void expiresCodeAfterFiveMistakesAndResetsTheBudgetOnResend() {
+        String phone = "13800138017";
+        LoginFormDTO form = new LoginFormDTO();
+        form.setPhone(phone);
+        for (int issue = 0; issue < 3; issue++) {
+            redisTemplate.delete(LOGIN_CODE_COOLDOWN_KEY + phone);
+            assertTrue(userService.sendCode(phone).getSuccess());
+            String code = redisTemplate.opsForValue().get(LOGIN_CODE_KEY + phone);
+            assertNotNull(code);
+            form.setCode("000000".equals(code) ? "999999" : "000000");
+            int mistakes = issue == 0 ? 5 : 4;
+            for (int attempt = 0; attempt < mistakes; attempt++) {
+                assertFalse(userService.login(form).getSuccess());
+            }
+            form.setCode(code);
+            if (issue == 0) {
+                assertFalse(userService.login(form).getSuccess());
+                assertTrue(redisTemplate.hasKey(LOGIN_CODE_COOLDOWN_KEY + phone));
+            } else if (issue == 2) {
+                assertTrue(userService.login(form).getSuccess());
+            }
+        }
+    }
 
     @Test
     void onlyAdministratorCanCreateShop() throws Exception {
@@ -53,6 +143,68 @@ class AuthorizationIntegrationTest extends ContainerIntegrationTest {
         assertEquals(0, ((Number) statistics.get("sold")).intValue());
         assertEquals(0, ((Number) statistics.get("comments")).intValue());
         assertEquals(0, ((Number) statistics.get("score")).intValue());
+    }
+
+    @Test
+    void roleChangeAppliesToExistingSessionAcrossManagementAndImageRequests() throws Exception {
+        String phone = "13800137767";
+        jdbcTemplate.update("INSERT INTO tb_user (phone,nick_name,role) VALUES (?, 'role change', 'ADMIN')", phone);
+        assertTrue(userService.sendCode(phone).getSuccess());
+        LoginFormDTO login = new LoginFormDTO();
+        login.setPhone(phone);
+        login.setCode(redisTemplate.opsForValue().get(LOGIN_CODE_KEY + phone));
+        Result result = userService.login(login);
+        assertTrue(result.getSuccess());
+        String token = (String) result.getData();
+
+        HttpClient client = HttpClient.newHttpClient();
+        String base = "http://127.0.0.1:" + port;
+        HttpRequest outbox = HttpRequest.newBuilder(URI.create(base + "/admin/outbox"))
+                .header("Authorization", token).GET().build();
+        HttpRequest metrics = HttpRequest.newBuilder(URI.create(base + "/actuator/prometheus"))
+                .header("Authorization", token).GET().build();
+        var responseBody = HttpResponse.BodyHandlers.ofString();
+        assertEquals(200, client.send(outbox, responseBody).statusCode());
+        assertEquals(200, client.send(metrics, responseBody).statusCode());
+
+        assertEquals(1, jdbcTemplate.update("UPDATE tb_user SET role='USER' WHERE phone=?", phone));
+        assertEquals(403, client.send(outbox, responseBody).statusCode());
+        assertEquals(403, client.send(metrics, responseBody).statusCode());
+        HttpRequest me = HttpRequest.newBuilder(URI.create(base + "/user/me"))
+                .header("Authorization", token).GET().build();
+        var profile = client.send(me, responseBody);
+        assertEquals(200, profile.statusCode());
+        assertEquals("USER", objectMapper.readTree(profile.body()).path("data").path("role").asText());
+
+        String imagePath = "/blogs/1/2/role-change.png";
+        jdbcTemplate.update("INSERT INTO tb_upload_file (path,uploader_id) VALUES (?, 2)", imagePath);
+        HttpRequest delete = HttpRequest.newBuilder(URI.create(base + "/upload/blog?name=" + imagePath))
+                .header("Authorization", token).DELETE().build();
+        assertEquals(403, client.send(delete, responseBody).statusCode());
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM tb_upload_file WHERE path=?", Integer.class, imagePath));
+    }
+
+    @Test
+    void updatingOnlyNicknamePreservesAdministratorRoleAndExistingIcon() throws Exception {
+        long userId = 7766;
+        jdbcTemplate.update("""
+                INSERT INTO tb_user (id,phone,nick_name,icon,role)
+                VALUES (?, '13800137766','before','/avatar.jpg','ADMIN')
+                """, userId);
+        seedSession("profile-admin", userId, UserRole.ADMIN);
+        redisTemplate.opsForHash().put(LOGIN_USER_KEY + "profile-admin", "icon", "/avatar.jpg");
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/user/profile"))
+                .header("Authorization", "Bearer profile-admin")
+                .header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString("{\"nickName\":\"after\"}"))
+                .build();
+        var response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode());
+        assertTrue(objectMapper.readTree(response.body()).path("success").asBoolean());
+        assertEquals(Map.of("nick_name", "after", "icon", "/avatar.jpg", "role", "ADMIN"),
+                jdbcTemplate.queryForMap("SELECT nick_name,icon,role FROM tb_user WHERE id = ?", userId));
+        assertEquals("/avatar.jpg", redisTemplate.opsForHash().get(LOGIN_USER_KEY + "profile-admin", "icon"));
     }
 
     private HttpResponse<String> postShop(String token, String body) throws Exception {

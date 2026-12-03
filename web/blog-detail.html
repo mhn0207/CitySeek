@@ -233,7 +233,7 @@
           .catch(this.$message.error)
       },
       addLike(){
-        axios.put("/blog/like/" +this.blog.id)
+        axios.put("/blog/like/" + this.blog.id, null, {params: {liked: !this.blog.isLike}})
           .then(({data}) => {
             axios.get("/blog/" + this.blog.id)
               .then(({data}) => {
@@ -248,7 +248,7 @@
           })
       },
       isFollowed(){
-        axios.get("/follow/or/not/" + this.blog.userId)
+        axios.get("/follow/or/not/" + this.blog.userId, {optionalAuth: true})
           .then(({data}) => this.followed = data)
           .catch(this.$message.error)
       },
@@ -268,8 +268,8 @@
         return m;
       },
       queryLoginUser(){
-        // 查询用户信息
-        axios.get("/user/me")
+        if (!util.isAuthenticated()) return;
+        axios.get("/user/me", {optionalAuth: true})
           .then(({ data }) => {
             // 保存用户
             this.user = data;

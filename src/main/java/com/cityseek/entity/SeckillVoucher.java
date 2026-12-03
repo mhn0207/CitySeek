@@ -36,6 +36,8 @@ public class SeckillVoucher implements Serializable {
      */
     private Integer stock;
 
+    private Boolean redisPublished;
+
     /**
      * 创建时间
      */

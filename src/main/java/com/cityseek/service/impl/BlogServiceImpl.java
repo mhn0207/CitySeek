@@ -12,6 +12,7 @@ import com.cityseek.entity.Blog;
 import com.cityseek.entity.User;
 import com.cityseek.exception.ResourceNotFoundException;
 import com.cityseek.mapper.BlogMapper;
+import com.cityseek.service.BlogLikeService;
 import com.cityseek.service.IBlogService;
 import com.cityseek.service.IShopService;
 import com.cityseek.service.IUserService;
@@ -30,9 +31,11 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
-import static com.cityseek.utils.RedisConstants.BLOG_LIKED_KEY;
 import static com.cityseek.utils.RedisConstants.FEED_KEY;
 
 @Slf4j
@@ -52,13 +55,15 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
     private UploadFileService uploadFileService;
     @Resource
     private OutboxEventService outboxEventService;
+    @Resource
+    private BlogLikeService blogLikes;
 
     @Override
     public Result queryHotBlog(Integer current) {
         int pageNumber = current == null || current < 1 ? 1 : current;
         Page<Blog> page = query().orderByDesc("liked")
                 .page(new Page<>(pageNumber, SystemConstants.MAX_PAGE_SIZE));
-        page.getRecords().forEach(this::enrichBlog);
+        enrichBlogs(page.getRecords());
         return Result.ok(page.getRecords());
     }
 
@@ -71,31 +76,13 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         if (blog == null) {
             return Result.fail("笔记不存在");
         }
-        enrichBlog(blog);
+        enrichBlogs(List.of(blog));
         return Result.ok(blog);
     }
 
     @Override
-    public Result likeBlog(Long id) {
-        if (id == null || getById(id) == null) {
-            return Result.fail("笔记不存在");
-        }
-        Long userId = UserHolder.getUser().getId();
-        String key = BLOG_LIKED_KEY + id;
-        Double score = stringRedisTemplate.opsForZSet().score(key, userId.toString());
-        if (score == null) {
-            boolean updated = update().setSql("liked = COALESCE(liked, 0) + 1").eq("id", id).update();
-            if (updated) {
-                stringRedisTemplate.opsForZSet().add(key, userId.toString(), System.currentTimeMillis());
-            }
-        } else {
-            boolean updated = update().setSql("liked = GREATEST(COALESCE(liked, 0) - 1, 0)")
-                    .eq("id", id).update();
-            if (updated) {
-                stringRedisTemplate.opsForZSet().remove(key, userId.toString());
-            }
-        }
-        return Result.ok();
+    public Result likeBlog(Long id, Boolean liked) {
+        return blogLikes.change(id, UserHolder.getUser().getId(), liked);
     }
 
     @Override
@@ -103,11 +90,10 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         if (id == null) {
             return Result.fail("笔记编号不能为空");
         }
-        Set<String> topFive = stringRedisTemplate.opsForZSet().range(BLOG_LIKED_KEY + id, 0, 4);
-        if (topFive == null || topFive.isEmpty()) {
+        List<Long> ids = blogLikes.firstFive(id);
+        if (ids.isEmpty()) {
             return Result.ok(Collections.emptyList());
         }
-        List<Long> ids = topFive.stream().map(Long::valueOf).toList();
         String idList = StrUtil.join(",", ids);
         List<UserDTO> users = userService.query().in("id", ids)
                 .last("ORDER BY FIELD(id," + idList + ")").list().stream()
@@ -148,20 +134,14 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         }
         Long userId = UserHolder.getUser().getId();
         Set<ZSetOperations.TypedTuple<String>> tuples = stringRedisTemplate.opsForZSet()
-                .reverseRangeByScoreWithScores(FEED_KEY + userId, 0, max, offset, FEED_PAGE_SIZE);
-        if (tuples == null || tuples.isEmpty()) {
-            ScrollResult empty = new ScrollResult();
-            empty.setList(Collections.emptyList());
-            empty.setMinTime(max);
-            empty.setOffset(0);
-            return Result.ok(empty);
-        }
-
-        List<Long> ids = new ArrayList<>(tuples.size());
+                .reverseRangeByScoreWithScores(FEED_KEY + userId, 0, max, offset, FEED_PAGE_SIZE + 1);
+        // The extra member tells the client whether another page exists. Consume it on the next read.
+        List<ZSetOperations.TypedTuple<String>> page = tuples == null ? List.of()
+                : tuples.stream().limit(FEED_PAGE_SIZE).toList();
+        List<Long> ids = new ArrayList<>(page.size());
         long minTime = max;
-        int recordsAtMinTime = 0;
-        boolean cursorFound = false;
-        for (ZSetOperations.TypedTuple<String> tuple : tuples) {
+        int nextOffset = offset;
+        for (ZSetOperations.TypedTuple<String> tuple : page) {
             if (tuple.getValue() == null || tuple.getScore() == null) {
                 continue;
             }
@@ -170,13 +150,11 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
                 continue;
             }
             long time = (long) score;
-            if (!cursorFound || time < minTime) {
+            if (time != minTime) {
                 minTime = time;
-                recordsAtMinTime = 1;
-                cursorFound = true;
-            } else if (time == minTime) {
-                recordsAtMinTime++;
+                nextOffset = 0;
             }
+            nextOffset++;
             try {
                 ids.add(Long.valueOf(tuple.getValue()));
             } catch (NumberFormatException exception) {
@@ -190,35 +168,33 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         } else {
             String idList = StrUtil.join(",", ids);
             blogs = query().in("id", ids).last("ORDER BY FIELD(id," + idList + ")").list();
-            blogs.forEach(this::enrichBlog);
-        }
-        int nextOffset = 0;
-        if (cursorFound) {
-            nextOffset = recordsAtMinTime;
-            if (minTime == max) {
-                nextOffset += offset;
-            }
+            enrichBlogs(blogs);
         }
         ScrollResult result = new ScrollResult();
         result.setList(blogs);
-        result.setMinTime(cursorFound ? minTime : max);
+        result.setMinTime(minTime);
         result.setOffset(nextOffset);
+        result.setHasMore(tuples != null && tuples.size() > FEED_PAGE_SIZE);
         return Result.ok(result);
     }
 
-    private void enrichBlog(Blog blog) {
-        User user = userService.getById(blog.getUserId());
-        if (user != null) {
-            blog.setName(user.getNickName());
-            blog.setIcon(user.getIcon());
+    private void enrichBlogs(List<Blog> blogs) {
+        if (blogs.isEmpty()) {
+            return;
         }
+        List<Long> authorIds = blogs.stream().map(Blog::getUserId).distinct().toList();
+        Map<Long, User> authors = userService.listByIds(authorIds).stream()
+                .collect(Collectors.toMap(User::getId, Function.identity()));
         UserDTO currentUser = UserHolder.getUser();
-        if (currentUser == null) {
-            blog.setIsLike(false);
-        } else {
-            Double score = stringRedisTemplate.opsForZSet()
-                    .score(BLOG_LIKED_KEY + blog.getId(), currentUser.getId().toString());
-            blog.setIsLike(score != null);
+        Set<Long> liked = currentUser == null ? Set.of()
+                : blogLikes.likedAmong(blogs.stream().map(Blog::getId).toList(), currentUser.getId());
+        for (Blog blog : blogs) {
+            User author = authors.get(blog.getUserId());
+            if (author != null) {
+                blog.setName(author.getNickName());
+                blog.setIcon(author.getIcon());
+            }
+            blog.setIsLike(liked.contains(blog.getId()));
         }
     }
 }

@@ -32,8 +32,8 @@ public class ShopUpdateRequest {
     @DecimalMax(value = "180.0", message = "经度不能大于180")
     private Double x;
 
-    @DecimalMin(value = "-90.0", message = "纬度不能小于-90")
-    @DecimalMax(value = "90.0", message = "纬度不能大于90")
+    @DecimalMin(value = "-85.05112878", message = "纬度超出附近检索支持范围")
+    @DecimalMax(value = "85.05112878", message = "纬度超出附近检索支持范围")
     private Double y;
 
     @PositiveOrZero(message = "均价不能为负数")

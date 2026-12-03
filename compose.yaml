@@ -63,6 +63,9 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-cityseek_redis_change_me}
       REDIS_DATABASE: ${REDIS_DATABASE:-0}
       IMAGE_UPLOAD_DIR: /app/data/images
+      LOGIN_CODE_MODE: ${LOGIN_CODE_MODE:-disabled}
+      LOGIN_CODE_WEBHOOK_URL: ${LOGIN_CODE_WEBHOOK_URL:-}
+      LOGIN_CODE_WEBHOOK_TOKEN: ${LOGIN_CODE_WEBHOOK_TOKEN:-}
       REDIS_INITIALIZE_CACHE: ${REDIS_INITIALIZE_CACHE:-true}
       REDIS_STREAM_CONSUMER: ${REDIS_STREAM_CONSUMER:-cityseek-consumer-1}
       REDIS_STREAM_CONSUMER_CONCURRENCY: ${REDIS_STREAM_CONSUMER_CONCURRENCY:-4}
@@ -81,7 +84,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8081/shop-type/list"]
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8081/actuator/health/readiness"]
       interval: 15s
       timeout: 5s
       retries: 10

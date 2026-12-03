@@ -6,6 +6,7 @@ local errorMessage = ARGV[5]
 local now = ARGV[6]
 local statusTtl = tonumber(ARGV[7])
 local dlqMaxLength = tonumber(ARGV[8])
+local group = ARGV[9]
 
 local stockKey = 'seckill:stock:' .. voucherId
 local orderKey = 'seckill:order:' .. voucherId
@@ -13,13 +14,20 @@ local statusKey = 'seckill:order:status:' .. orderId
 
 local currentStatus = redis.call('hget', statusKey, 'status')
 if currentStatus == 'SUCCESS' then
+    redis.call('xack', 'stream.orders', group, originalRecordId)
     return 2
 end
 if currentStatus == 'FAILED' then
+    redis.call('xack', 'stream.orders', group, originalRecordId)
     return 0
 end
 
-local reservationRemoved = redis.call('srem', orderKey, userId)
+local lookupKey = 'seckill:order-id:' .. voucherId .. ':' .. userId
+local latestOrderId = redis.call('get', lookupKey)
+local reservationRemoved = 0
+if not latestOrderId or latestOrderId == orderId then
+    reservationRemoved = redis.call('srem', orderKey, userId)
+end
 if reservationRemoved == 1 then
     redis.call('incrby', stockKey, 1)
 end
@@ -36,6 +44,9 @@ redis.call(
         'updatedAt', now
 )
 redis.call('expire', statusKey, statusTtl)
+if latestOrderId == orderId then
+    redis.call('expire', lookupKey, statusTtl)
+end
 redis.call(
         'xadd',
         'stream.orders.dlq',
@@ -51,4 +62,5 @@ redis.call(
         'compensated', tostring(reservationRemoved),
         'failedAt', now
 )
+redis.call('xack', 'stream.orders', group, originalRecordId)
 return 1

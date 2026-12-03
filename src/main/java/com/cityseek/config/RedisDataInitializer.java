@@ -1,10 +1,9 @@
 package com.cityseek.config;
 
-import com.cityseek.entity.Follow;
 import com.cityseek.entity.SeckillVoucher;
 import com.cityseek.entity.VoucherOrder;
-import com.cityseek.service.IFollowService;
 import com.cityseek.service.ISeckillVoucherService;
+import com.cityseek.service.SeckillVoucherPublisher;
 import com.cityseek.service.IVoucherOrderService;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -14,12 +13,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
-import java.time.ZoneId;
-
-import static com.cityseek.utils.RedisConstants.SECKILL_BEGIN_KEY;
-import static com.cityseek.utils.RedisConstants.SECKILL_END_KEY;
 import static com.cityseek.utils.RedisConstants.SECKILL_ORDER_KEY;
-import static com.cityseek.utils.RedisConstants.SECKILL_STOCK_KEY;
 
 @Slf4j
 @Component
@@ -30,42 +24,24 @@ public class RedisDataInitializer implements ApplicationRunner {
     private StringRedisTemplate stringRedisTemplate;
 
     @Resource
-    private IFollowService followService;
+    private ISeckillVoucherService seckillVoucherService;
 
     @Resource
-    private ISeckillVoucherService seckillVoucherService;
+    private SeckillVoucherPublisher publisher;
 
     @Resource
     private IVoucherOrderService voucherOrderService;
 
     @Override
     public void run(ApplicationArguments args) {
-        initializeFollows();
         initializeSeckillVouchers();
         initializeVoucherOrders();
         log.info("Redis derived data initialization completed");
     }
 
-    private void initializeFollows() {
-        for (Follow follow : followService.list()) {
-            stringRedisTemplate.opsForSet().add(
-                    "follows:" + follow.getUserId(), follow.getFollowUserId().toString());
-        }
-    }
-
     private void initializeSeckillVouchers() {
         for (SeckillVoucher voucher : seckillVoucherService.list()) {
-            String voucherId = voucher.getVoucherId().toString();
-            stringRedisTemplate.opsForValue().setIfAbsent(
-                    SECKILL_STOCK_KEY + voucherId, voucher.getStock().toString());
-            if (voucher.getBeginTime() != null) {
-                long begin = voucher.getBeginTime().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
-                stringRedisTemplate.opsForValue().set(SECKILL_BEGIN_KEY + voucherId, Long.toString(begin));
-            }
-            if (voucher.getEndTime() != null) {
-                long end = voucher.getEndTime().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
-                stringRedisTemplate.opsForValue().set(SECKILL_END_KEY + voucherId, Long.toString(end));
-            }
+            publisher.publish(voucher);
         }
     }
 

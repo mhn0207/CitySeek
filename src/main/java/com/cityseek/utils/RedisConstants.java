@@ -26,4 +26,8 @@ public class RedisConstants {
     public static final String FEED_KEY = "feed:";
     public static final String SHOP_GEO_KEY = "shop:geo:";
     public static final String USER_SIGN_KEY = "sign:";
+
+    public static String seckillOrderIdKey(long voucherId, long userId) {
+        return "seckill:order-id:" + voucherId + ":" + userId;
+    }
 }
