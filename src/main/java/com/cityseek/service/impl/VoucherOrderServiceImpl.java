@@ -49,6 +49,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import static com.cityseek.utils.RedisConstants.SECKILL_ORDER_STATUS_KEY;
 import static com.cityseek.utils.RedisConstants.seckillOrderIdKey;
+import static com.cityseek.utils.RedisConstants.seckillOrderLockKey;
 import static com.cityseek.utils.RedisConstants.SECKILL_ORDER_STATUS_TTL;
 
 @Slf4j
@@ -401,7 +402,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
             return;
         }
 
-        RLock compensationLock = redissonClient.getLock("lock:order:" + order.getUserId());
+        RLock compensationLock = redissonClient.getLock(seckillOrderLockKey(order.getVoucherId(), order.getUserId()));
         if (!compensationLock.tryLock()) {
             throw new IllegalStateException(
                     "Order is still being processed by another consumer", originalException);
@@ -465,7 +466,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     private record CompensationDecision(Long persistedId, String failure) {}
 
     private void persistAndMarkSuccess(VoucherOrder order, RecordId recordId, boolean isRedelivery) {
-        RLock lock = redissonClient.getLock("lock:order:" + order.getUserId());
+        RLock lock = redissonClient.getLock(seckillOrderLockKey(order.getVoucherId(), order.getUserId()));
         if (!lock.tryLock()) {
             throw new IllegalStateException("订单正在处理中");
         }

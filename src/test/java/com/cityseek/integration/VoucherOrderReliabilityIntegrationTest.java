@@ -25,6 +25,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.domain.Range;
 import org.springframework.data.redis.connection.stream.Consumer;
 import org.springframework.data.redis.connection.stream.MapRecord;
 import org.springframework.data.redis.connection.stream.ReadOffset;
@@ -51,6 +52,7 @@ import static com.cityseek.utils.RedisConstants.SECKILL_BEGIN_KEY;
 import static com.cityseek.utils.RedisConstants.SECKILL_END_KEY;
 import static com.cityseek.utils.RedisConstants.SECKILL_ORDER_KEY;
 import static com.cityseek.utils.RedisConstants.seckillOrderIdKey;
+import static com.cityseek.utils.RedisConstants.seckillOrderLockKey;
 import static com.cityseek.utils.RedisConstants.SECKILL_ORDER_STATUS_KEY;
 import static com.cityseek.utils.RedisConstants.SECKILL_ORDER_STATUS_TTL;
 import static com.cityseek.utils.RedisConstants.SECKILL_STOCK_KEY;
@@ -129,14 +131,7 @@ class VoucherOrderReliabilityIntegrationTest extends ContainerIntegrationTest {
                 long userId = 10_000L + index;
                 futures.add(executor.submit(() -> {
                     start.await();
-                    UserDTO user = new UserDTO();
-                    user.setId(userId);
-                    UserHolder.saveUser(user);
-                    try {
-                        return new OrderAttempt(userId, voucherOrderService.seckillVoucher(voucherId));
-                    } finally {
-                        UserHolder.removeUser();
-                    }
+                    return new OrderAttempt(userId, placeOrder(voucherId, userId));
                 }));
             }
             start.countDown();
@@ -205,44 +200,36 @@ class VoucherOrderReliabilityIntegrationTest extends ContainerIntegrationTest {
 
     @Test
     @Order(3)
-    void failedOrderIsCompensatedAndMovedToDeadLetterStream() {
+    void failedOrderIsCompensatedOnceEvenWhenItsMessageIsReplayed() {
         long voucherId = 9902L;
         long userId = 19_902L;
-        long orderId = 9_902_001L;
+        // Admission can reserve in Redis, but persistence will find no stock in MySQL.
+        seedVoucher(voucherId, 0);
+        redisTemplate.opsForValue().set(SECKILL_STOCK_KEY + voucherId, "5");
+        Result accepted = placeOrder(voucherId, userId);
+        assertTrue(accepted.getSuccess());
+        long orderId = ((Number) accepted.getData()).longValue();
         String statusKey = SECKILL_ORDER_STATUS_KEY + orderId;
         String lookupKey = seckillOrderIdKey(voucherId, userId);
 
-        redisTemplate.opsForValue().set(SECKILL_STOCK_KEY + voucherId, "4");
-        redisTemplate.opsForValue().set(lookupKey, Long.toString(orderId));
-        redisTemplate.opsForSet().add(SECKILL_ORDER_KEY + voucherId, Long.toString(userId));
-        redisTemplate.opsForHash().putAll(statusKey, Map.of(
-                "status", "PENDING",
-                "userId", Long.toString(userId),
-                "voucherId", Long.toString(voucherId),
-                "persistedOrderId", "",
-                "error", "",
-                "updatedAt", Long.toString(System.currentTimeMillis())
-        ));
-        redisTemplate.opsForStream().add(ORDER_STREAM, Map.of(
-                "id", Long.toString(orderId),
-                "userId", Long.toString(userId),
-                "voucherId", Long.toString(voucherId)
-        ));
-
         awaitCondition(Duration.ofSeconds(15), () -> "FAILED".equals(
                 redisTemplate.opsForHash().get(statusKey, "status")));
-
+        assertEquals("1", redisTemplate.opsForHash().get(statusKey, "compensated"));
+        assertEquals("5", redisTemplate.opsForValue().get(SECKILL_STOCK_KEY + voucherId));
+        replayOrderAndAwaitAck(voucherId, userId, orderId);
+        assertEquals("FAILED", redisTemplate.opsForHash().get(statusKey, "status"));
         assertEquals("5", redisTemplate.opsForValue().get(SECKILL_STOCK_KEY + voucherId));
         assertFalse(Boolean.TRUE.equals(redisTemplate.opsForSet()
                 .isMember(SECKILL_ORDER_KEY + voucherId, Long.toString(userId))));
         assertEquals(0, orderCount(voucherId));
+        assertEquals(0, databaseStock(voucherId));
         assertEquals(Long.toString(orderId), redisTemplate.opsForValue().get(lookupKey));
         assertTerminalTtl(lookupKey);
         assertTerminalTtl(statusKey);
-        Long deadLetterSize = redisTemplate.opsForStream().size("stream.orders.dlq");
-        assertNotNull(deadLetterSize);
-        assertTrue(deadLetterSize > 0);
-        assertEquals(0L, redisTemplate.opsForStream().pending(ORDER_STREAM, "g1").getTotalPendingMessages());
+        var deadLetters = redisTemplate.opsForStream().range("stream.orders.dlq", Range.unbounded());
+        assertNotNull(deadLetters);
+        assertEquals(1L, deadLetters.stream()
+                .filter(record -> Long.toString(orderId).equals(record.getValue().get("orderId"))).count());
     }
 
     @Test
@@ -263,17 +250,29 @@ class VoucherOrderReliabilityIntegrationTest extends ContainerIntegrationTest {
             assertNotNull(redisTemplate.opsForValue().get(SECKILL_END_KEY + voucherId));
             assertEquals(1, jdbcTemplate.queryForObject(
                     "SELECT redis_published FROM tb_seckill_voucher WHERE voucher_id = ?", Integer.class, voucherId));
-            var consumerLock = redisson.getLock("lock:order:" + owner.getId());
+            long otherVoucherId = 9904L;
+            seedVoucher(otherVoucherId, 2);
+            var consumerLock = redisson.getLock(seckillOrderLockKey(voucherId, owner.getId()));
             consumerLock.lock();
             try {
                 Result accepted = voucherOrderService.seckillVoucher(voucherId);
                 assertTrue(Boolean.TRUE.equals(accepted.getSuccess()));
+                Result other = voucherOrderService.seckillVoucher(otherVoucherId);
+                assertTrue(other.getSuccess());
+                awaitCondition(Duration.ofSeconds(15), () -> "SUCCESS".equals(
+                        redisTemplate.opsForHash().get(SECKILL_ORDER_STATUS_KEY + other.getData(), "status")));
+                assertEquals(1, orderCount(otherVoucherId));
+                assertEquals(1, databaseStock(otherVoucherId));
+                assertEquals("PENDING", redisTemplate.opsForHash().get(
+                        SECKILL_ORDER_STATUS_KEY + accepted.getData(), "status"));
+                assertEquals(0, orderCount(voucherId));
                 assertEquals(-1L, redisTemplate.getExpire(SECKILL_ORDER_STATUS_KEY + accepted.getData()));
                 assertEquals(-1L, redisTemplate.getExpire(seckillOrderIdKey(voucherId, owner.getId())));
                 assertEquals(accepted.getData().toString(), voucherOrderService.findMyOrderForVoucher(voucherId).getData());
             } finally {
                 consumerLock.unlock();
             }
+            awaitCondition(Duration.ofSeconds(15), () -> orderCount(voucherId) == 1);
             assertEquals("6", redisTemplate.opsForValue().get(SECKILL_STOCK_KEY + voucherId));
         } finally {
             UserHolder.removeUser();
@@ -345,6 +344,58 @@ class VoucherOrderReliabilityIntegrationTest extends ContainerIntegrationTest {
 
     @Test
     @Order(8)
+    void concurrentRequestsAndReplayedMessageForOneUserAndVoucherDebitStockOnce() throws Exception {
+        long voucherId = 9908L;
+        long userId = 19_908L;
+        int requests = 8;
+        seedVoucher(voucherId, 3);
+        var executor = Executors.newFixedThreadPool(requests);
+        var ready = new CountDownLatch(requests);
+        var start = new CountDownLatch(1);
+        List<Future<Result>> futures = new ArrayList<>();
+        try {
+            for (int i = 0; i < requests; i++) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return placeOrder(voucherId, userId);
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+            List<Long> accepted = new ArrayList<>();
+            for (var future : futures) {
+                Result result = future.get(10, TimeUnit.SECONDS);
+                if (result.getSuccess()) {
+                    accepted.add(((Number) result.getData()).longValue());
+                } else {
+                    assertEquals("不能重复下单", result.getErrorMsg());
+                }
+            }
+            assertEquals(1, accepted.size());
+            long orderId = accepted.get(0);
+            String statusKey = SECKILL_ORDER_STATUS_KEY + orderId;
+            awaitCondition(Duration.ofSeconds(15), () -> "SUCCESS".equals(
+                    redisTemplate.opsForHash().get(statusKey, "status")));
+            awaitCondition(Duration.ofSeconds(15), () -> redisTemplate.opsForStream().pending(
+                    ORDER_STREAM, "g1").getTotalPendingMessages() == 0);
+            // Recreate the window after MySQL committed and before Redis recorded SUCCESS.
+            redisTemplate.opsForHash().put(statusKey, "status", "PENDING");
+            replayOrderAndAwaitAck(voucherId, userId, orderId);
+            assertEquals("SUCCESS", redisTemplate.opsForHash().get(statusKey, "status"));
+            assertEquals(Long.toString(orderId), redisTemplate.opsForHash().get(statusKey, "persistedOrderId"));
+            assertEquals(orderId, jdbcTemplate.queryForObject(
+                    "SELECT id FROM tb_voucher_order WHERE voucher_id = ? AND user_id = ?", Long.class, voucherId, userId));
+            assertEquals(1, orderCount(voucherId));
+            assertEquals(2, databaseStock(voucherId));
+            assertEquals("2", redisTemplate.opsForValue().get(SECKILL_STOCK_KEY + voucherId));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    @Order(9)
     void rebuildsAcceptedOrdersStockAndOwnerLookupsAfterLosingRedis() {
         // This final case models maintenance with all order workers and admission traffic stopped.
         ReflectionTestUtils.invokeMethod(voucherOrderService, "shutdown");
@@ -381,6 +432,27 @@ class VoucherOrderReliabilityIntegrationTest extends ContainerIntegrationTest {
         } finally {
             UserHolder.removeUser();
         }
+    }
+
+    private Result placeOrder(long voucherId, long userId) {
+        var user = new UserDTO();
+        user.setId(userId);
+        UserHolder.saveUser(user);
+        try {
+            return voucherOrderService.seckillVoucher(voucherId);
+        } finally {
+            UserHolder.removeUser();
+        }
+    }
+
+    private void replayOrderAndAwaitAck(long voucherId, long userId, long orderId) {
+        var replayId = redisTemplate.opsForStream().add(ORDER_STREAM, Map.of(
+                "id", Long.toString(orderId), "userId", Long.toString(userId), "voucherId", Long.toString(voucherId)));
+        assertNotNull(replayId);
+        // One group snapshot proves that this exact entry reached a consumer and all deliveries were ACKed.
+        awaitCondition(Duration.ofSeconds(15), () -> redisTemplate.opsForStream().groups(ORDER_STREAM).stream()
+                .anyMatch(group -> "g1".equals(group.groupName()) && replayId.getValue().equals(group.lastDeliveredId())
+                        && group.pendingCount() == 0));
     }
 
     private void recoverOffline() {

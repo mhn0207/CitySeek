@@ -68,6 +68,7 @@ class VoucherOrderServiceImplTest {
     private HashOperations<String, Object, Object> hashOperations;
     private ValueOperations<String, String> valueOperations;
     private RedisStreamPendingClaimer pendingClaimer;
+    private RedissonClient redissonClient;
     private SimpleMeterRegistry meterRegistry;
     private VoucherOrderMapper voucherOrderMapper;
 
@@ -77,7 +78,7 @@ class VoucherOrderServiceImplTest {
         seckillVoucherService = mock(ISeckillVoucherService.class);
         updateChain = mock(UpdateChainWrapper.class);
         RedisIdWorker redisIdWorker = mock(RedisIdWorker.class);
-        RedissonClient redissonClient = mock(RedissonClient.class);
+        redissonClient = mock(RedissonClient.class);
         RLock lock = mock(RLock.class);
         stringRedisTemplate = mock(StringRedisTemplate.class);
         streamOperations = mock(StreamOperations.class);
@@ -216,6 +217,22 @@ class VoucherOrderServiceImplTest {
         verify(stringRedisTemplate).delete("stream.orders:retry:4-0");
         verify(streamOperations).acknowledge("stream.orders", "g1", RecordId.of("4-0"));
         assertEquals(0.0, meterRegistry.counter("cityseek.order.persisted").count());
+    }
+
+    @Test
+    void compensationMustAcquireTheSameBuyerVoucherLockAsPersistence() {
+        var record = MapRecord.<String, Object, Object>create("stream.orders",
+                Map.of("id", "2010", "userId", "13", "voucherId", "5")).withId(RecordId.of("10-0"));
+        RLock busyLock = mock(RLock.class);
+        when(redissonClient.getLock("lock:order:13:5")).thenReturn(busyLock);
+        when(busyLock.tryLock()).thenReturn(false);
+        when(valueOperations.increment("stream.orders:retry:10-0")).thenReturn(3L);
+
+        assertThrows(IllegalStateException.class, () -> service.processRecord(record, true));
+
+        verify(busyLock, times(2)).tryLock();
+        verify(receipts, never()).lockAndReadFailure(any());
+        verify(streamOperations, never()).acknowledge("stream.orders", "g1", record.getId());
     }
 
     @Test

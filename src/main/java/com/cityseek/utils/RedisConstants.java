@@ -30,4 +30,8 @@ public class RedisConstants {
     public static String seckillOrderIdKey(long voucherId, long userId) {
         return "seckill:order-id:" + voucherId + ":" + userId;
     }
+
+    public static String seckillOrderLockKey(long voucherId, long userId) {
+        return "lock:order:" + userId + ":" + voucherId;
+    }
 }

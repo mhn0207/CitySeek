@@ -42,7 +42,7 @@ CitySeek 是一个前后端完整的本地生活项目，覆盖商铺检索、�
 
 | 方向 | 实现 |
 | --- | --- |
-| 高并发秒杀 | Lua 原子预检与扣库存、Redis Stream 异步削峰、Redisson 用户锁、MySQL 条件扣库存与唯一索引 |
+| 高并发秒杀 | Lua 原子预检与扣库存、Redis Stream 异步削峰、按用户和券加 Redisson 锁、MySQL 条件扣库存与唯一索引 |
 | 故障恢复 | `XAUTOCLAIM` 自动接管 Pending、有限重试、幂等补偿、有界 DLQ、`PENDING/SUCCESS/FAILED` 状态查询 |
 | Feed 可靠投递 | Blog 与 Outbox 同事务写入，Worker 使用租约、claim token 条件更新、分页与 Redis Pipeline 幂等投递 |
 | 缓存与检索 | 商铺详情缓存空值，同一热门键互斥回源。Redis GEO 支持 5 公里内检索、首次自动建索引和在线重建 |
@@ -103,7 +103,7 @@ sequenceDiagram
 | --- | --- |
 | Redis 并发超卖 | Lua 将时间校验、扣库存、用户标记和消息投递放在一次原子执行中 |
 | 数据库超卖 | `stock > 0` 条件更新 |
-| 同一用户重复下单 | Redis 用户集合 + Redisson 用户锁 + MySQL 唯一索引三层保障 |
+| 同一用户重复抢同一张券 | 每张券的 Redis 已购用户集合拦截重复请求，消费与补偿共用该用户在这张券上的锁，MySQL 以 `(user_id, voucher_id)` 唯一索引约束订单 |
 | 消费者宕机 | 周期性 `XAUTOCLAIM` 接管超时 Pending 消息 |
 | 消息持续失败 | 最多重试 3 次，Lua 幂等补偿 Redis 库存与购买标记，并写入 DLQ |
 | 补偿时订单已落库 | 以数据库记录为准修正为 `SUCCESS`，不错误回补库存 |
