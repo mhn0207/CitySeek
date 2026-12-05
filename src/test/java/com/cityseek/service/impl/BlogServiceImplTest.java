@@ -16,6 +16,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -58,36 +59,36 @@ class BlogServiceImplTest {
 
     @Test
     void accumulatesOffsetAcrossPagesWithTheSameTimestamp() {
-        when(zSetOperations.reverseRangeByScoreWithScores("feed:10", 0, 200, 0, 3))
-                .thenReturn(tuples(tuple("1", 100), tuple("2", 100), tuple("3", 100)));
-        when(zSetOperations.reverseRangeByScoreWithScores("feed:10", 0, 100, 2, 3))
-                .thenReturn(tuples(tuple("3", 100), tuple("4", 100), tuple("5", 100)));
-        when(zSetOperations.reverseRangeByScoreWithScores("feed:10", 0, 100, 4, 3))
-                .thenReturn(tuples(tuple("5", 100)));
-        when(zSetOperations.reverseRangeByScoreWithScores("feed:10", 0, 100, 5, 3))
+        when(zSetOperations.reverseRangeByScoreWithScores("feed:10", 0, 200, 0, 33))
+                .thenReturn(sameTimeEntries(1));
+        when(zSetOperations.reverseRangeByScoreWithScores("feed:10", 0, 100, 32, 33))
+                .thenReturn(sameTimeEntries(33));
+        when(zSetOperations.reverseRangeByScoreWithScores("feed:10", 0, 100, 64, 33))
+                .thenReturn(tuples(tuple("65", 100)));
+        when(zSetOperations.reverseRangeByScoreWithScores("feed:10", 0, 100, 65, 33))
                 .thenReturn(Collections.emptySet());
 
         ScrollResult first = scroll(service.queryBlogOfFollow(200L, 0));
         assertEquals(100L, first.getMinTime());
-        assertEquals(2, first.getOffset());
+        assertEquals(32, first.getOffset());
         assertTrue(first.getList().isEmpty()); // Missing MySQL rows still consume their Redis positions.
         assertTrue(first.isHasMore());
 
         ScrollResult second = scroll(service.queryBlogOfFollow(first.getMinTime(), first.getOffset()));
         assertEquals(100L, second.getMinTime());
-        assertEquals(4, second.getOffset());
+        assertEquals(64, second.getOffset());
         assertTrue(second.isHasMore());
 
         ScrollResult third = scroll(service.queryBlogOfFollow(second.getMinTime(), second.getOffset()));
         assertEquals(100L, third.getMinTime());
-        assertEquals(5, third.getOffset());
+        assertEquals(65, third.getOffset());
         assertFalse(third.isHasMore());
 
         // Older clients can keep requesting after the end. They must receive the same empty page.
         for (int attempt = 0; attempt < 2; attempt++) {
-            ScrollResult end = scroll(service.queryBlogOfFollow(100L, 5));
+            ScrollResult end = scroll(service.queryBlogOfFollow(100L, 65));
             assertEquals(100L, end.getMinTime());
-            assertEquals(5, end.getOffset());
+            assertEquals(65, end.getOffset());
             assertTrue(end.getList().isEmpty());
             assertFalse(end.isHasMore());
         }
@@ -115,6 +116,12 @@ class BlogServiceImplTest {
 
     private ScrollResult scroll(Result result) {
         return (ScrollResult) result.getData();
+    }
+
+    private Set<ZSetOperations.TypedTuple<String>> sameTimeEntries(int firstId) {
+        Set<ZSetOperations.TypedTuple<String>> entries = new LinkedHashSet<>();
+        IntStream.range(firstId, firstId + 33).forEach(id -> entries.add(tuple(Integer.toString(id), 100)));
+        return entries;
     }
 
     @SafeVarargs

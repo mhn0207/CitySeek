@@ -46,6 +46,18 @@
     height: 60%;
     overflow-y: auto;
 }
+.hot-load-more {
+    flex: 0 0 100%;
+    padding: 10px;
+    border: 0;
+    background: transparent;
+    color: #444;
+    cursor: pointer;
+}
+.hot-load-more:disabled {
+    color: #777;
+    cursor: default;
+}
 .blog-box{
     width: 48%;
     background-color: #fff;

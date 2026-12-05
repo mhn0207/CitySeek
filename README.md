@@ -95,7 +95,7 @@ sequenceDiagram
     Client->>API: 轮询订单状态
 ```
 
-秒杀请求完成库存预扣、消息登记和 MySQL 凭据写入后返回受理单号。消费者从消息入队起就能并行落单，因此订单也可能在 HTTP 响应前完成。客户端用字符串订单 ID 查询最终结果，首次响应丢失时可按券找回。Redis 秒杀数据丢失时，可在停写维护期间凭 MySQL 记录补单和重建库存。 [恢复条件、操作与对账](docs/SECKILL_RECOVERY.md)
+秒杀请求完成库存预扣、消息登记和 MySQL 凭据写入后返回受理单号。消费者从消息入队起就能并行落单，因此订单也可能在 HTTP 响应前完成。客户端用字符串订单 ID 查询最终结果，首次响应丢失时可按券找回。网页按用户、店铺和券保存待确认状态。升级前没有订单号的旧记录可以用券卡上的「查询我的订单」找回。Redis 秒杀数据丢失时，可在停写维护期间凭 MySQL 记录补单和重建库存。 [恢复条件、操作与对账](docs/SECKILL_RECOVERY.md)
 
 ### 一致性与恢复策略
 
@@ -292,6 +292,7 @@ python -X utf8 scripts/demo-seckill.py --prepare-only
 | POST | `/user/sign` | 登录 | 当日签到 |
 | GET | `/shop/{id}` | 公开 | 商铺详情 |
 | GET | `/shop/of/type` | 公开 | 分类/GEO 分页查询 |
+| GET | `/blog-comments/of/blog/scroll` | 公开 | 评论按时间和 ID 翻页。首请求传 `blogId`，继续翻页时将返回的 `next` 字段中的 `beforeTime`、`beforeId` 原样带上 |
 | POST | `/shop/geo/reconcile` | 管理员 | 重建商铺 GEO |
 | GET | `/blog/hot` | 公开 | 热门笔记 |
 | POST | `/blog` | 登录 | 发布笔记 |

@@ -64,93 +64,49 @@
       <span class="voucher-icon">券</span>
       <span style="font-weight: bold;">代金券</span>
     </div>
-    <div class="order-processing" v-if="pendingVoucherId !== null">
-      <i :class="processingVoucherId !== null ? 'el-icon-loading' : 'el-icon-warning-outline'"></i>
-      <span>{{orderStatusMessage}}</span>
-      <button
-          type="button"
-          class="order-retry"
-          v-if="processingVoucherId === null"
-          @click="retryPendingOrder">重新查询</button>
-      <button type="button" class="order-retry" v-if="canResubmit" @click="submitVoucher(pendingVoucherId)">再次提交</button>
-      <button type="button" class="order-retry" v-if="canResubmit" @click="clearPendingOrder">关闭提示</button>
-    </div>
-    <div class="voucher-box" v-for="v in vouchers" :key="v.id" v-if="!isEnd(v) || util.isAuthenticated()">
-      <div class="voucher-circle">
-        <div class="voucher-b"></div>
-        <div class="voucher-b"></div>
-        <div class="voucher-b"></div>
-      </div>
-      <div class="voucher-left">
-        <div class="voucher-title">{{v.title}}</div>
-        <div class="voucher-subtitle">{{v.subTitle}}</div>
-        <div class="voucher-price"><div>￥ {{util.formatPrice(v.payValue)}}</div>  <span>{{(v.payValue*10)/v.actualValue}}折</span></div>
-      </div>
-      <div class="voucher-right">
-        <div v-if="v.type" class="seckill-box">
-          <div v-if="isEnd(v)" class="voucher-btn disable-btn">活动已结束</div>
-          <div v-else
-              class="voucher-btn"
-              :class="{'disable-btn': isNotBegin(v) || v.stock < 1 || pendingVoucherId !== null}"
-              @click="seckill(v)">
-            {{pendingVoucherId === v.id
-              ? (processingVoucherId !== null ? '订单确认中' : '等待确认')
-              : '限时抢购'}}
-          </div>
-          <div class="seckill-stock">剩余 <span>{{v.stock}}</span> 张</div>
-          <div class="seckill-time">{{formatTime(v)}}</div>
-          <button type="button" class="order-retry" v-if="util.isAuthenticated() && pendingVoucherId === null"
-                  @click="lookupMyVoucher(v.id)">查询我的订单</button>
+    <div class="voucher-entry" v-for="v in vouchers" :key="v.id" v-if="!isEnd(v) || util.isAuthenticated()">
+      <div class="voucher-box">
+        <div class="voucher-circle">
+          <div class="voucher-b"></div>
+          <div class="voucher-b"></div>
+          <div class="voucher-b"></div>
         </div>
-        <div class="voucher-btn" v-else>抢购</div>
-      </div>
-    </div>
-  </div>
-  <div class="shop-divider"></div>
-  <div class="shop-comments">
-    <div class="comments-head">
-      <div>网友评价 <span>（119）</span></div>
-      <div><i class="el-icon-arrow-right"></i></div>
-    </div>
-    <div class="comment-tags">
-      <div class="tag">味道赞(19)</div>
-      <div class="tag">牛肉赞(16)</div>
-      <div class="tag">菜品不错(11)</div>
-      <div class="tag">回头客(4)</div>
-      <div class="tag">分量足(4)</div>
-      <div class="tag">停车方便(3)</div>
-      <div class="tag">海鲜棒(3)</div>
-      <div class="tag">饮品赞(3)</div>
-      <div class="tag">朋友聚餐(6)</div>
-    </div>
-    <div class="comment-list">
-      <div class="comment-box" v-for="i in 3" :key="i">
-        <div class="comment-icon">
-          <img src="https://p0.meituan.net/userheadpicbackend/57e44d6eba01aad0d8d711788f30a126549507.jpg%4048w_48h_1e_1c_1l%7Cwatermark%3D0" alt="">
+        <div class="voucher-left">
+          <div class="voucher-title">{{v.title}}</div>
+          <div class="voucher-subtitle">{{v.subTitle}}</div>
+          <div class="voucher-price"><div>￥ {{util.formatPrice(v.payValue)}}</div>  <span>{{(v.payValue*10)/v.actualValue}}折</span></div>
         </div>
-        <div class="comment-info">
-          <div class="comment-user">叶小乙 <span>Lv5</span></div>
-          <div style="display: flex;">
-            打分
-            <el-rate disabled v-model="4.5" ></el-rate>
+        <div class="voucher-right">
+          <div v-if="v.type" class="seckill-box">
+            <div v-if="isEnd(v)" class="voucher-btn disable-btn">活动已结束</div>
+            <div v-else
+                class="voucher-btn"
+                :class="{'disable-btn': isNotBegin(v) || v.stock < 1 || pendingOrders[v.id]}"
+                @click="seckill(v)">
+              {{pendingOrders[v.id]
+                ? (pendingOrders[v.id].processing ? '订单确认中' : '等待确认')
+                : '限时抢购'}}
+            </div>
+            <div class="seckill-stock">剩余 <span>{{v.stock}}</span> 张</div>
+            <div class="seckill-time">{{formatTime(v)}}</div>
+            <button type="button" class="order-retry" v-if="util.isAuthenticated() && !pendingOrders[v.id]"
+                    @click="lookupMyVoucher(v.id)">查询我的订单</button>
           </div>
-          <div style="padding: 5px 0; font-size: 14px">
-            某平台上买的券，价格可以当工作餐吃，虽然价格便宜，但是这家店一点都没有...
-          </div>
-          <div class="comment-images">
-            <img src="https://qcloud.dpfile.com/pc/6T7MfXzx7USPIkSy7jzm40qZSmlHUF2jd-FZUL6WpjE9byagjLlrseWxnl1LcbuSGybIjx5eX6WNgCPvcASYAw.jpg" alt="">
-            <img src="https://qcloud.dpfile.com/pc/sZ5q-zgglv4VXEWU71xCFjnLM_jUHq-ylq0GKivtrz3JksWQ1f7oBWZsxm1DWgcaGybIjx5eX6WNgCPvcASYAw.jpg" alt="">
-            <img src="https://qcloud.dpfile.com/pc/xZy6W4NwuRFchlOi43DVLPFsx7KWWvPqifE1JTe_jreqdsBYA9CFkeSm2ZlF0OVmGybIjx5eX6WNgCPvcASYAw.jpg" alt="">
-            <img src="https://qcloud.dpfile.com/pc/xZy6W4NwuRFchlOi43DVLPFsx7KWWvPqifE1JTe_jreqdsBYA9CFkeSm2ZlF0OVmGybIjx5eX6WNgCPvcASYAw.jpg" alt="">
-          </div>
-          <div>
-            浏览641 &nbsp;&nbsp;&nbsp;&nbsp;评论5
-          </div>
+          <div class="voucher-btn" v-else>抢购</div>
         </div>
       </div>
-      <div style="display: flex; justify-content: space-between;padding: 15px 0; border-top: 1px solid #f1f1f1; margin-top: 10px;">
-        <div>查看全部119条评价</div>
-        <div><i class="el-icon-arrow-right"></i></div>
+      <div class="order-processing" v-if="pendingOrders[v.id]" role="status">
+        <i :class="pendingOrders[v.id].processing ? 'el-icon-loading' : 'el-icon-warning-outline'"></i>
+        <span>{{pendingOrders[v.id].message}}</span>
+        <button type="button" class="order-retry"
+                v-if="!pendingOrders[v.id].processing"
+                @click="retryPendingOrder(v.id)">重新查询</button>
+        <button type="button" class="order-retry"
+                v-if="pendingOrders[v.id].canResubmit"
+                @click="submitVoucher(v.id)">再次提交</button>
+        <button type="button" class="order-retry"
+                v-if="pendingOrders[v.id].canResubmit"
+                @click="clearPendingOrder(v.id)">关闭提示</button>
       </div>
     </div>
   </div>
@@ -166,7 +122,8 @@
 <script src="./js/common.js"></script>
 <script>
 
-  const PENDING_ORDER_STORAGE_KEY = "cityseek:pending-order";
+  const LEGACY_PENDING_ORDER_KEY = "cityseek:pending-order";
+  const PENDING_ORDER_STORAGE_PREFIX = "cityseek:pending-orders:";
 
   const app = new Vue({
     el: "#app",
@@ -174,13 +131,10 @@
       util,
       shop: {},
       vouchers: [],
+      voucherRequestId: 0,
       currentShopId: null,
-      processingVoucherId: null,
-      pendingVoucherId: null,
-      pendingOrderId: null,
-      canResubmit: false,
-      orderStatusMessage: "",
-      orderStatusTimer: null
+      orderSession: null,
+      pendingOrders: {}
     },
     created() {
       // 获取参数
@@ -190,10 +144,13 @@
       this.queryShopById(shopId);
       // 查询优惠券信息
       this.queryVoucher(shopId);
-      this.restorePendingOrder();
+      this.initializeOrderSession();
+      window.addEventListener("pageshow", this.initializeOrderSession);
     },
     beforeDestroy() {
-      this.clearOrderStatusTimer();
+      Object.values(this.pendingOrders).forEach(order => clearTimeout(order.timer));
+      this.orderSession = null;
+      window.removeEventListener("pageshow", this.initializeOrderSession);
     },
     methods: {
       goBack() {
@@ -208,11 +165,14 @@
         .catch(this.$message.error)
       },
       queryVoucher(shopId) {
-        axios.get("/voucher/list/" + shopId)
-        .then(({data}) => {
-          this.vouchers = data;
-        })
-        .catch(this.$message.error)
+        const requestId = ++this.voucherRequestId;
+        return axios.get("/voucher/list/" + shopId)
+          .then(({data}) => {
+            if (requestId === this.voucherRequestId) this.vouchers = data;
+          })
+          .catch(error => {
+            if (requestId === this.voucherRequestId) this.$message.error(error);
+          });
       },
       formatTime(v){
         let b = new Date(v.beginTime);
@@ -241,11 +201,6 @@
           }, 200);
           return;
         }
-        const storedPending = this.readStoredPendingOrder();
-        if(this.pendingVoucherId !== null || storedPending){
-          this.$message.warning("已有订单尚未确认，请先查询该订单状态")
-          return;
-        }
         if(this.isNotBegin(v)){
           this.$message.error("优惠券抢购尚未开始！")
           return;
@@ -260,183 +215,265 @@
         }
         this.submitVoucher(v.id)
       },
-      submitVoucher(id){
-        if(this.processingVoucherId !== null) return;
-        const retryingSubmission = this.pendingVoucherId !== null;
-        this.canResubmit = false;
-        this.processingVoucherId = id;
-        this.pendingVoucherId = id;
-        this.orderStatusMessage = "正在提交抢购请求";
-        this.savePendingOrder();
-        axios.post("/voucher-order/seckill/" + id)
-        .then(({data}) => {
-          this.pendingOrderId = String(data);
-          this.orderStatusMessage = "订单 " + this.pendingOrderId + " 正在后台确认，请勿重复提交";
-          this.savePendingOrder();
-          this.$message.info("请求已受理，正在确认订单状态")
-          this.pollOrderStatus(this.pendingOrderId, 0)
-        })
-        .catch(error => {
-          const rejected = ["库存不足", "秒杀尚未开始", "秒杀已经结束", "优惠券不存在", "活动信息尚未就绪"];
-          if(!retryingSubmission && rejected.includes(error)){
-            this.clearPendingOrder();
-            this.$message.error(error);
-            return;
-          }
-          this.findAcceptedOrder();
-        })
-      },
-      lookupMyVoucher(id){
-        this.pendingVoucherId = id;
-        this.findAcceptedOrder(true);
-      },
-      findAcceptedOrder(lookupOnly){
-        this.processingVoucherId = this.pendingVoucherId;
-        this.orderStatusMessage = "正在查询这张券的订单";
-        this.canResubmit = false;
-        axios.get("/voucher-order/mine/voucher/" + this.pendingVoucherId)
+      async submitVoucher(voucherId) {
+        const session = await this.initializeOrderSession();
+        if (!session) {
+          this.$message.error("暂时无法确认登录账号，请重新登录或稍后重试");
+          return;
+        }
+        if (!this.isCurrentOrderSession(session)) return;
+        const existing = this.pendingOrders[voucherId];
+        if (existing && (existing.processing || !existing.canResubmit)) {
+          this.$message.warning("已有订单尚未确认，请先查询该订单状态");
+          return;
+        }
+        const order = existing || this.createPendingOrder(voucherId);
+        order.processing = true;
+        order.canResubmit = false;
+        order.message = "正在提交抢购请求";
+        this.savePendingOrder(voucherId, order);
+
+        axios.post("/voucher-order/seckill/" + voucherId)
           .then(({data}) => {
-            if(data){
-              this.pendingOrderId = String(data);
-              this.savePendingOrder();
-              this.orderStatusMessage = "正在确认订单 " + this.pendingOrderId;
-              this.pollOrderStatus(this.pendingOrderId, 0);
+            if (!this.isCurrentOrderSession(session)) return;
+            order.orderId = String(data);
+            order.message = "订单 " + order.orderId + " 正在后台确认，请勿重复提交";
+            this.savePendingOrder(voucherId, order);
+            this.$message.info("请求已受理，正在确认订单状态");
+            this.pollOrderStatus(voucherId, order);
+          })
+          .catch(error => {
+            if (!this.isCurrentOrderSession(session)) return;
+            const rejected = ["库存不足", "秒杀尚未开始", "秒杀已经结束", "优惠券不存在", "活动信息尚未就绪"];
+            if (!existing && rejected.includes(error)) {
+              this.clearPendingOrder(voucherId);
+              this.$message.error(error);
               return;
             }
-            if(lookupOnly){
-              this.clearPendingOrder();
+            this.findAcceptedOrder(voucherId, order);
+          });
+      },
+      async lookupMyVoucher(voucherId) {
+        const session = await this.initializeOrderSession();
+        if (!session) {
+          this.$message.error("暂时无法确认登录账号，请重新登录或稍后重试");
+          return;
+        }
+        if (!this.isCurrentOrderSession(session) || this.pendingOrders[voucherId]) return;
+        this.findAcceptedOrder(voucherId, this.createPendingOrder(voucherId), true);
+      },
+      findAcceptedOrder(voucherId, order, lookupOnly = false) {
+        const session = this.orderSession;
+        order.processing = true;
+        order.message = "正在查询这张券的订单";
+        order.canResubmit = false;
+        axios.get("/voucher-order/mine/voucher/" + voucherId)
+          .then(({data}) => {
+            if (!this.isCurrentOrderSession(session)) return;
+            if (data) {
+              order.orderId = String(data);
+              order.message = "正在确认订单 " + order.orderId;
+              this.savePendingOrder(voucherId, order);
+              this.pollOrderStatus(voucherId, order);
+              return;
+            }
+            if (lookupOnly) {
+              this.clearPendingOrder(voucherId);
               this.$message.info("暂未查到这张券的订单");
               return;
             }
-            this.canResubmit = true;
-            this.pauseOrderPolling("暂未查到本次订单，可重新查询或再次提交");
+            order.canResubmit = true;
+            order.processing = false;
+            order.message = "暂未查到本次订单，可重新查询或再次提交";
           })
           .catch(() => {
-            if(lookupOnly){
-              this.clearPendingOrder();
+            if (!this.isCurrentOrderSession(session)) return;
+            if (lookupOnly) {
+              this.clearPendingOrder(voucherId);
               this.$message.error("暂时无法查询订单，请稍后重试");
               return;
             }
-            this.pauseOrderPolling("暂时无法查询订单，请稍后重新查询");
-          })
+            order.processing = false;
+            order.message = "暂时无法查询订单，请稍后重新查询";
+          });
       },
-      pollOrderStatus(orderId, attempt){
-        const maxAttempts = 60;
-        if(attempt >= maxAttempts){
-          this.pauseOrderPolling("订单 " + orderId + " 暂未确认，可重新查询");
-          this.$message.warning("订单处理时间较长，可稍后重新查询状态")
+      pollOrderStatus(voucherId, order, attempt = 0) {
+        const session = this.orderSession;
+        if (attempt >= 60) {
+          order.processing = false;
+          order.message = "订单 " + order.orderId + " 暂未确认，可重新查询";
+          this.$message.warning("订单处理时间较长，可稍后重新查询状态");
           return;
         }
-        this.clearOrderStatusTimer();
-        this.orderStatusTimer = setTimeout(() => {
-          axios.get("/voucher-order/status/" + encodeURIComponent(orderId), {timeout: 5000})
+        clearTimeout(order.timer);
+        order.timer = setTimeout(() => {
+          if (!this.isCurrentOrderSession(session)) return;
+          axios.get("/voucher-order/status/" + encodeURIComponent(order.orderId), {timeout: 5000})
             .then(({data}) => {
-              if(!data || data.status === "PENDING"){
-                this.pollOrderStatus(orderId, attempt + 1)
-                return;
-              }
-              if(data.status === "SUCCESS"){
-                this.clearPendingOrder();
+              if (!this.isCurrentOrderSession(session)) return;
+              if (data?.status === "SUCCESS") {
+                this.clearPendingOrder(voucherId);
                 this.queryVoucher(this.currentShopId);
-                this.$message.success("抢购成功，订单id：" + orderId)
+                this.$message.success("抢购成功，订单id：" + order.orderId);
                 return;
               }
-              if(data.status === "FAILED"){
+              if (data?.status === "FAILED") {
                 const message = data.error ? "下单失败：" + data.error : "下单失败，库存已恢复";
-                this.clearPendingOrder();
+                this.clearPendingOrder(voucherId);
                 this.queryVoucher(this.currentShopId);
-                this.$message.error(message)
+                this.$message.error(message);
                 return;
               }
-              this.pollOrderStatus(orderId, attempt + 1)
+              this.pollOrderStatus(voucherId, order, attempt + 1);
             })
             .catch(error => {
-              if(error === "订单不存在"){
-                this.clearPendingOrder();
-                this.$message.error("待确认订单不存在或无权访问")
+              if (!this.isCurrentOrderSession(session)) return;
+              if (error === "订单不存在") {
+                this.clearPendingOrder(voucherId);
+                this.$message.error("待确认订单不存在或无权访问");
                 return;
               }
-              if(error === "请先登录"){
-                this.pauseOrderPolling("登录后可继续查询订单 " + orderId)
+              if (error === "请先登录") {
+                order.processing = false;
+                order.message = "登录后可继续查询订单 " + order.orderId;
                 return;
               }
-              this.pollOrderStatus(orderId, attempt + 1)
-            })
-        }, attempt === 0 ? 500 : 1000)
+              this.pollOrderStatus(voucherId, order, attempt + 1);
+            });
+        }, attempt === 0 ? 500 : 1000);
       },
-      retryPendingOrder(){
-        if(!util.isAuthenticated()){
-          this.$message.error("请先登录")
-          setTimeout(() => location.href = "/login.html", 200)
+      retryPendingOrder(voucherId) {
+        if (!util.isAuthenticated()) {
+          this.$message.error("请先登录");
+          setTimeout(() => location.href = "/login.html", 200);
           return;
         }
-        if(this.pendingVoucherId === null){
+        if (!this.isCurrentOrderSession(this.orderSession)) {
+          this.initializeOrderSession();
           return;
         }
-        if(!this.pendingOrderId){
-          this.findAcceptedOrder();
+        const order = this.pendingOrders[voucherId];
+        if (!order || order.processing) return;
+        if (!order.orderId) {
+          this.findAcceptedOrder(voucherId, order);
           return;
         }
-        this.processingVoucherId = this.pendingVoucherId;
-        this.orderStatusMessage = "订单 " + this.pendingOrderId + " 正在重新查询";
-        this.pollOrderStatus(this.pendingOrderId, 0);
+        order.processing = true;
+        order.message = "订单 " + order.orderId + " 正在重新查询";
+        this.pollOrderStatus(voucherId, order);
       },
-      restorePendingOrder(){
-        if(!util.isAuthenticated()){
-          return;
-        }
-        const pending = this.readStoredPendingOrder();
-        if(!pending){
-          return;
-        }
-        this.pendingOrderId = pending.orderId ? String(pending.orderId) : null;
-        this.pendingVoucherId = Number(pending.voucherId);
-        this.orderStatusMessage = "正在恢复抢购结果";
-        this.retryPendingOrder();
+      createPendingOrder(voucherId, orderId = null) {
+        const order = {orderId, processing: false, canResubmit: false, message: "", timer: null};
+        this.$set(this.pendingOrders, voucherId, order);
+        return order;
       },
-      readStoredPendingOrder(){
-        const value = sessionStorage.getItem(PENDING_ORDER_STORAGE_KEY);
-        if(!value){
-          return null;
+      initializeOrderSession() {
+        const token = sessionStorage.getItem("token");
+        if (token && this.orderSession?.token === token) return this.orderSession.ready;
+
+        Object.values(this.pendingOrders).forEach(order => clearTimeout(order.timer));
+        this.pendingOrders = {};
+        this.orderSession = null;
+        if (!token || !this.currentShopId) return Promise.resolve(null);
+
+        const session = {token, ownerId: null, ready: null};
+        this.orderSession = session;
+        session.ready = axios.get("/user/me", {optionalAuth: true})
+          .then(({data}) => {
+            if (!this.isCurrentOrderSession(session) || !data?.id) return null;
+            session.ownerId = String(data.id);
+            this.restorePendingOrders();
+            return session;
+          })
+          .catch(() => null)
+          .then(ready => {
+            if (!ready && this.orderSession === session) this.orderSession = null;
+            return ready;
+          });
+        return session.ready;
+      },
+      isCurrentOrderSession(session) {
+        return Boolean(session && this.orderSession === session && session.token === sessionStorage.getItem("token"));
+      },
+      restorePendingOrders() {
+        const stored = this.readStoredPendingOrders();
+        Object.entries(stored).forEach(([voucherId, orderId]) => {
+          this.createPendingOrder(voucherId, orderId);
+          this.retryPendingOrder(voucherId);
+        });
+        this.restoreLegacyPendingOrders();
+      },
+      async restoreLegacyPendingOrders() {
+        const session = this.orderSession;
+        const shopKey = PENDING_ORDER_STORAGE_PREFIX + this.currentShopId;
+        const shopOrders = this.readStoredOrderData(shopKey);
+        const legacy = this.readStoredOrderData(LEGACY_PENDING_ORDER_KEY);
+        const candidates = Object.entries(shopOrders).map(([voucherId, orderId]) => ({voucherId, orderId, key: shopKey}));
+        if (String(legacy.shopId) === String(this.currentShopId)) {
+          candidates.push({voucherId: String(legacy.voucherId), orderId: legacy.orderId, key: LEGACY_PENDING_ORDER_KEY});
         }
-        try {
-          const pending = JSON.parse(value);
-          if(!pending.voucherId || !pending.shopId){
-            throw new Error("invalid pending order");
+        for (const {voucherId, orderId, key} of candidates) {
+          // Older records did not store the account. Only the owner's status response can identify them.
+          if (!/^\d+$/.test(voucherId) || !orderId || !/^\d+$/.test(orderId)) continue;
+          if (!this.isCurrentOrderSession(session)) return;
+          try {
+            const {data} = await axios.get("/voucher-order/status/" + orderId, {optionalAuth: true});
+            if (!this.isCurrentOrderSession(session)) return;
+            if (String(data?.voucherId) !== voucherId || this.pendingOrders[voucherId]) continue;
+            const order = this.createPendingOrder(voucherId, String(orderId));
+            this.savePendingOrder(voucherId, order);
+            if (key === shopKey) {
+              const remaining = this.readStoredOrderData(shopKey);
+              delete remaining[voucherId];
+              this.writeStoredOrderData(shopKey, remaining);
+            } else {
+              sessionStorage.removeItem(key);
+            }
+            this.retryPendingOrder(voucherId);
+          } catch (error) {
+            // An unauthorized account or a transient failure must leave the old record untouched.
           }
-          return pending;
-        } catch(error) {
-          sessionStorage.removeItem(PENDING_ORDER_STORAGE_KEY);
-          return null;
         }
       },
-      savePendingOrder(){
-        sessionStorage.setItem(PENDING_ORDER_STORAGE_KEY, JSON.stringify({
-          orderId: this.pendingOrderId,
-          voucherId: this.pendingVoucherId,
-          shopId: this.currentShopId
-        }));
+      pendingOrderStorageKey() {
+        return PENDING_ORDER_STORAGE_PREFIX + this.orderSession.ownerId + ":" + this.currentShopId;
       },
-      clearOrderStatusTimer(){
-        if(this.orderStatusTimer !== null){
-          clearTimeout(this.orderStatusTimer)
-          this.orderStatusTimer = null
+      readStoredPendingOrders() {
+        return this.readStoredOrderData(this.pendingOrderStorageKey());
+      },
+      readStoredOrderData(key) {
+        try {
+          const data = JSON.parse(sessionStorage.getItem(key) || "{}");
+          if (data && typeof data === "object" && !Array.isArray(data)) return data;
+        } catch (error) {
+          sessionStorage.removeItem(key);
+        }
+        return {};
+      },
+      savePendingOrder(voucherId, order) {
+        const stored = this.readStoredPendingOrders();
+        stored[voucherId] = order.orderId;
+        this.writeStoredPendingOrders(stored);
+      },
+      writeStoredPendingOrders(stored) {
+        this.writeStoredOrderData(this.pendingOrderStorageKey(), stored);
+      },
+      writeStoredOrderData(key, stored) {
+        if (Object.keys(stored).length) {
+          sessionStorage.setItem(key, JSON.stringify(stored));
+        } else {
+          sessionStorage.removeItem(key);
         }
       },
-      pauseOrderPolling(message){
-        this.clearOrderStatusTimer();
-        this.processingVoucherId = null;
-        this.orderStatusMessage = message;
-      },
-      clearPendingOrder(){
-        this.clearOrderStatusTimer();
-        this.canResubmit = false;
-        sessionStorage.removeItem(PENDING_ORDER_STORAGE_KEY);
-        this.processingVoucherId = null;
-        this.pendingVoucherId = null;
-        this.pendingOrderId = null;
-        this.orderStatusMessage = "";
+      clearPendingOrder(voucherId) {
+        if (!this.isCurrentOrderSession(this.orderSession) || !this.pendingOrders[voucherId]) return;
+        clearTimeout(this.pendingOrders[voucherId].timer);
+        this.$delete(this.pendingOrders, voucherId);
+        const stored = this.readStoredPendingOrders();
+        delete stored[voucherId];
+        this.writeStoredPendingOrders(stored);
       }
+
     }
   })
 </script>

@@ -2,7 +2,9 @@ package com.cityseek.service.impl;
 
 import com.cityseek.dto.request.ShopCreateRequest;
 import com.cityseek.entity.Shop;
+import com.cityseek.entity.ShopType;
 import com.cityseek.mapper.ShopMapper;
+import com.cityseek.mapper.ShopTypeMapper;
 import com.cityseek.shop.ShopChangedEvent;
 import com.cityseek.shop.ShopGeoWriteLock;
 import com.cityseek.shop.ShopGeoReconciliationService;
@@ -40,6 +42,8 @@ import static org.mockito.Mockito.when;
 
 class ShopServiceImplTest {
 
+    private final ShopTypeMapper shopTypes = mock(ShopTypeMapper.class);
+
     @SuppressWarnings("unchecked")
     @Test
     void distanceFirstPageChecksOneExtraCandidateAndOnlyRanksFiveIdsInTheDatabase() {
@@ -53,7 +57,7 @@ class ShopServiceImplTest {
                 argThat(args -> Long.valueOf(6).equals(args.getLimit())))).thenReturn(new GeoResults<>(hits));
         ShopMapper mapper = mock(ShopMapper.class);
         ShopServiceImpl service = new ShopServiceImpl(redis, mock(CacheClient.class),
-                mock(ApplicationEventPublisher.class), mock(ShopGeoWriteLock.class), mock(ShopGeoReconciliationService.class));
+                mock(ApplicationEventPublisher.class), mock(ShopGeoWriteLock.class), mock(ShopGeoReconciliationService.class), shopTypes);
         ReflectionTestUtils.setField(service, "baseMapper", mapper);
         service.queryShopByType(1, 1, 120.0, 30.0, "distance");
         verify(mapper).selectNearbyPage(eq(1), eq(120.0), eq(30.0), eq("distance"), eq(5), eq(0L),
@@ -80,7 +84,7 @@ class ShopServiceImplTest {
         });
         ShopMapper mapper = mock(ShopMapper.class);
         ShopServiceImpl service = new ShopServiceImpl(redis, mock(CacheClient.class),
-                mock(ApplicationEventPublisher.class), mock(ShopGeoWriteLock.class), mock(ShopGeoReconciliationService.class));
+                mock(ApplicationEventPublisher.class), mock(ShopGeoWriteLock.class), mock(ShopGeoReconciliationService.class), shopTypes);
         ReflectionTestUtils.setField(service, "baseMapper", mapper);
 
         service.queryShopByType(1, 1, 120.0, 30.0, "distance");
@@ -109,7 +113,7 @@ class ShopServiceImplTest {
         when(mapper.selectNearbyPage(eq(1), eq(120.0), eq(30.0), eq("distance"), eq(5), eq(0L),
                 isNull(), anyDouble(), anyDouble())).thenReturn(expected);
         ShopServiceImpl service = new ShopServiceImpl(redis, mock(CacheClient.class),
-                mock(ApplicationEventPublisher.class), mock(ShopGeoWriteLock.class), mock(ShopGeoReconciliationService.class));
+                mock(ApplicationEventPublisher.class), mock(ShopGeoWriteLock.class), mock(ShopGeoReconciliationService.class), shopTypes);
         ReflectionTestUtils.setField(service, "baseMapper", mapper);
 
         assertEquals(expected, service.queryShopByType(1, 1, 120.0, 30.0, "distance").getData());
@@ -123,8 +127,10 @@ class ShopServiceImplTest {
         ShopGeoWriteLock lock = mock(ShopGeoWriteLock.class);
         when(lock.writeShop(any())).thenAnswer(call -> call.getArgument(0, Supplier.class).get());
         ShopServiceImpl service = new ShopServiceImpl(
-                mock(StringRedisTemplate.class), mock(CacheClient.class), publisher, lock, mock(ShopGeoReconciliationService.class));
+                mock(StringRedisTemplate.class), mock(CacheClient.class), publisher, lock,
+                mock(ShopGeoReconciliationService.class), shopTypes);
         ReflectionTestUtils.setField(service, "baseMapper", mapper);
+        when(shopTypes.selectById(1L)).thenReturn(new ShopType());
         when(mapper.insert(any(Shop.class))).thenAnswer(invocation -> {
             invocation.getArgument(0, Shop.class).setId(99L);
             return 1;

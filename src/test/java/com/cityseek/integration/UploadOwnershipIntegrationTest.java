@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest(properties = "app.upload-cleanup-interval=1h")
@@ -126,11 +127,13 @@ class UploadOwnershipIntegrationTest extends ContainerIntegrationTest {
         Files.move(saved, target);
         try {
             assertTrue(Files.isRegularFile(target));
-            mvc.perform(get(path)).andExpect(status().isNotFound());
+            mvc.perform(get(path)).andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.errorMsg").value("资源不存在"));
 
             jdbc.update("UPDATE tb_upload_file SET cleanup_after = CURRENT_TIMESTAMP(3) WHERE path = ?", path);
             uploadFileService.retryDueDeletions();
             assertFalse(Files.exists(target));
+            mvc.perform(get(path)).andExpect(status().isNotFound());
             // A crash between unlink and acknowledgement leaves the same state as this marker.
             jdbc.update("UPDATE tb_upload_file SET cleanup_after = CURRENT_TIMESTAMP(3) WHERE path = ?", path);
             uploadFileService.retryDueDeletions();

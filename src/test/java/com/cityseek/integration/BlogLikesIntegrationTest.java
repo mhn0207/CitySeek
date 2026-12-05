@@ -1,6 +1,8 @@
 package com.cityseek.integration;
 
+import com.cityseek.entity.Blog;
 import com.cityseek.service.BlogLikeService;
+import com.cityseek.service.IBlogService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -14,6 +16,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.LongStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -21,9 +24,32 @@ import static org.junit.jupiter.api.Assertions.*;
 @Testcontainers(disabledWithoutDocker = true)
 class BlogLikesIntegrationTest extends ContainerIntegrationTest {
     @Autowired BlogLikeService likes;
+    @Autowired IBlogService blogs;
     @Autowired JdbcTemplate jdbc;
     @Autowired StringRedisTemplate redis;
     @Autowired TransactionTemplate transactions;
+
+    @Test
+    void hotPagesKeepAStableOrderWhenLikeCountsTie() {
+        List<Long> expected = LongStream.iterate(88012L, id -> id - 1).limit(12).boxed().toList();
+        try {
+            for (long id : expected) {
+                jdbc.update("""
+                        INSERT INTO tb_blog (id, shop_id, user_id, title, images, content, liked)
+                        VALUES (?, 1, 1, 'hot page test', '/shop.jpg', 'test', 99999)
+                        """, id);
+            }
+            assertEquals(expected.subList(0, 10), hotIds(1));
+            assertEquals(expected.subList(10, 12), hotIds(2).subList(0, 2));
+        } finally {
+            jdbc.update("DELETE FROM tb_blog WHERE id BETWEEN 88001 AND 88012");
+        }
+    }
+
+    private List<Long> hotIds(int page) {
+        return ((List<?>) blogs.queryHotBlog(page).getData()).stream()
+                .map(Blog.class::cast).map(Blog::getId).toList();
+    }
 
     @Test
     void duplicateRequestsChangeMembershipAndCountOnceAndRollbackTogether() throws Exception {

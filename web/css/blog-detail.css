@@ -161,6 +161,7 @@
     text-align: center;
     border: #ff6633 1px solid;
     color: #ff6633;
+    background: white;
     box-shadow: 0 1px 2px 1px rgba(0, 0, 0, 0.04);
 }
 .blog-text{
@@ -225,6 +226,11 @@
 }
 .comment-user {
     font-size: 14px;
+}
+.comment-content {
+    padding: 5px 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 .comment-user span {
     font-size: 10px;

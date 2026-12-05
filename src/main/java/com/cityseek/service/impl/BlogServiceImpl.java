@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -43,6 +44,7 @@ import static com.cityseek.utils.RedisConstants.FEED_KEY;
 public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IBlogService {
 
     private static final int FEED_PAGE_SIZE = 2;
+    private static final int FEED_SCAN_SIZE = 32;
     private static final int MAX_FEED_OFFSET = 10_000;
 
     @Resource
@@ -61,7 +63,7 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
     @Override
     public Result queryHotBlog(Integer current) {
         int pageNumber = current == null || current < 1 ? 1 : current;
-        Page<Blog> page = query().orderByDesc("liked")
+        Page<Blog> page = query().orderByDesc("liked", "id")
                 .page(new Page<>(pageNumber, SystemConstants.MAX_PAGE_SIZE));
         enrichBlogs(page.getRecords());
         return Result.ok(page.getRecords());
@@ -134,49 +136,58 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         }
         Long userId = UserHolder.getUser().getId();
         Set<ZSetOperations.TypedTuple<String>> tuples = stringRedisTemplate.opsForZSet()
-                .reverseRangeByScoreWithScores(FEED_KEY + userId, 0, max, offset, FEED_PAGE_SIZE + 1);
-        // The extra member tells the client whether another page exists. Consume it on the next read.
-        List<ZSetOperations.TypedTuple<String>> page = tuples == null ? List.of()
-                : tuples.stream().limit(FEED_PAGE_SIZE).toList();
-        List<Long> ids = new ArrayList<>(page.size());
+                .reverseRangeByScoreWithScores(FEED_KEY + userId, 0, max, offset, FEED_SCAN_SIZE + 1);
+        List<FeedEntry> candidates = tuples == null ? List.of() : tuples.stream()
+                .limit(FEED_SCAN_SIZE).map(this::readFeedEntry).toList();
+        List<Long> ids = candidates.stream().map(FeedEntry::blogId).filter(Objects::nonNull).toList();
+        Map<Long, Blog> visible = ids.isEmpty() ? Map.of() : query().in("id", ids)
+                .apply("""
+                        EXISTS (SELECT 1 FROM tb_follow f
+                                WHERE f.user_id = {0} AND f.follow_user_id = tb_blog.user_id)
+                        """, userId)
+                .list().stream().collect(Collectors.toMap(Blog::getId, Function.identity()));
+
+        List<Blog> blogs = new ArrayList<>(FEED_PAGE_SIZE);
         long minTime = max;
         int nextOffset = offset;
-        for (ZSetOperations.TypedTuple<String> tuple : page) {
-            if (tuple.getValue() == null || tuple.getScore() == null) {
-                continue;
-            }
-            double score = tuple.getScore();
-            if (!Double.isFinite(score) || score < 0) {
-                continue;
-            }
-            long time = (long) score;
-            if (time != minTime) {
-                minTime = time;
+        int consumed = 0;
+        // Skipped entries still advance the Redis cursor. Stop before consuming another visible page.
+        for (FeedEntry candidate : candidates) {
+            consumed++;
+            if (candidate.time() == null) continue;
+            if (candidate.time() != minTime) {
+                minTime = candidate.time();
                 nextOffset = 0;
             }
             nextOffset++;
-            try {
-                ids.add(Long.valueOf(tuple.getValue()));
-            } catch (NumberFormatException exception) {
-                log.warn("Ignoring invalid blog id in feed: {}", tuple.getValue());
+            Blog blog = candidate.blogId() == null ? null : visible.get(candidate.blogId());
+            if (blog != null) {
+                blogs.add(blog);
+                if (blogs.size() == FEED_PAGE_SIZE) break;
             }
         }
-
-        List<Blog> blogs;
-        if (ids.isEmpty()) {
-            blogs = Collections.emptyList();
-        } else {
-            String idList = StrUtil.join(",", ids);
-            blogs = query().in("id", ids).last("ORDER BY FIELD(id," + idList + ")").list();
-            enrichBlogs(blogs);
-        }
+        enrichBlogs(blogs);
         ScrollResult result = new ScrollResult();
         result.setList(blogs);
         result.setMinTime(minTime);
         result.setOffset(nextOffset);
-        result.setHasMore(tuples != null && tuples.size() > FEED_PAGE_SIZE);
+        result.setHasMore(tuples != null && consumed < tuples.size());
         return Result.ok(result);
     }
+
+    private FeedEntry readFeedEntry(ZSetOperations.TypedTuple<String> tuple) {
+        Double score = tuple.getScore();
+        if (score == null || !Double.isFinite(score) || score < 0) return new FeedEntry(null, null);
+        Long blogId = null;
+        try {
+            blogId = Long.valueOf(tuple.getValue());
+        } catch (NumberFormatException exception) {
+            log.warn("Ignoring invalid blog id in feed: {}", tuple.getValue());
+        }
+        return new FeedEntry(blogId, score.longValue());
+    }
+
+    private record FeedEntry(Long blogId, Long time) {}
 
     private void enrichBlogs(List<Blog> blogs) {
         if (blogs.isEmpty()) {

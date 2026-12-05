@@ -41,9 +41,9 @@
       <div class="name">{{user.nickName}}</div>
       <span>杭州</span>
     </div>
-    <div class="logout-btn" @click="follow" style="text-align: center">
+    <button type="button" class="logout-btn" @click="follow" :disabled="followSaving">
       {{followed ? "取消关注" : "关注"}}
-    </div>
+    </button>
   </div>
   <div class="introduce">
     <span v-if="info.introduce"></span>
@@ -96,6 +96,8 @@
       info: {},
       blogs: [],
       followed: false, // 是否关注了
+      followSaving: false,
+      followVersion: 0,
       commonFollows: [], // 共同关注
     },
     created() {
@@ -154,9 +156,11 @@
           })
       },
       isFollowed(){
-        axios.get("/follow/or/not/" + this.user.id)
-          .then(({data}) => this.followed = data)
-          .catch(this.$message.error)
+        if (this.followSaving) return;
+        const version = ++this.followVersion;
+        return axios.get("/follow/or/not/" + this.user.id)
+          .then(({data}) => { if (version === this.followVersion) this.followed = data; })
+          .catch(error => { if (version === this.followVersion) this.$message.error(error); });
       },
       queryCommonFollow() {
         axios.get("/follow/common/" + this.user.id)
@@ -166,12 +170,17 @@
           })
       },
       follow() {
-        axios.put("/follow/" + this.user.id + "/" + !this.followed)
+        if (this.followSaving || !this.user.id) return;
+        const desired = !this.followed;
+        this.followSaving = true;
+        this.followVersion++;
+        return axios.put("/follow/" + this.user.id + "/" + desired)
           .then(() => {
-            this.$message.success(this.followed ? "已取消关注" : "已关注")
-            this.followed = !this.followed
+            this.followed = desired;
+            this.$message.success(desired ? "已关注" : "已取消关注");
           })
           .catch(this.$message.error)
+          .finally(() => { this.followSaving = false; });
       },
       handleClick(t) {
         if (t.name === '2') {

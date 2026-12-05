@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 @Slf4j
 @RestControllerAdvice
@@ -56,6 +57,11 @@ public class WebExceptionAdvice {
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<Result> handleNotFound(ResourceNotFoundException exception) {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Result.fail(exception.getMessage()));
+    }
+
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<Result> handleMissingResource() {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Result.fail("资源不存在"));
     }
 
     @ExceptionHandler(BusinessException.class)

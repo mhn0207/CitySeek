@@ -9,6 +9,7 @@ import com.cityseek.dto.request.ShopUpdateRequest;
 import com.cityseek.entity.Shop;
 import com.cityseek.exception.ResourceNotFoundException;
 import com.cityseek.mapper.ShopMapper;
+import com.cityseek.mapper.ShopTypeMapper;
 import com.cityseek.service.IShopService;
 import com.cityseek.shop.ShopChangedEvent;
 import com.cityseek.shop.ShopGeoReconciliationService;
@@ -44,18 +45,21 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
     private final ApplicationEventPublisher eventPublisher;
     private final ShopGeoWriteLock geoWriteLock;
     private final ShopGeoReconciliationService geoReconciliation;
+    private final ShopTypeMapper shopTypes;
 
     public ShopServiceImpl(
             StringRedisTemplate redisTemplate,
             CacheClient cacheClient,
             ApplicationEventPublisher eventPublisher,
             ShopGeoWriteLock geoWriteLock,
-            ShopGeoReconciliationService geoReconciliation) {
+            ShopGeoReconciliationService geoReconciliation,
+            ShopTypeMapper shopTypes) {
         this.redisTemplate = redisTemplate;
         this.cacheClient = cacheClient;
         this.eventPublisher = eventPublisher;
         this.geoWriteLock = geoWriteLock;
         this.geoReconciliation = geoReconciliation;
+        this.shopTypes = shopTypes;
     }
 
     @Override
@@ -72,6 +76,7 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
     }
 
     private Result createShop(ShopCreateRequest request) {
+        requireShopType(request.getTypeId());
         Shop shop = new Shop()
                 .setName(request.getName().trim())
                 .setTypeId(request.getTypeId())
@@ -107,6 +112,7 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
             patch.setName(request.getName().trim());
         }
         if (request.getTypeId() != null) {
+            requireShopType(request.getTypeId());
             patch.setTypeId(request.getTypeId());
         }
         if (request.getImages() != null) {
@@ -139,6 +145,12 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
         }
         eventPublisher.publishEvent(new ShopChangedEvent(copyShop(before), copyShop(after), geoReconciliation.beginChange()));
         return Result.ok();
+    }
+
+    private void requireShopType(Long typeId) {
+        if (typeId == null || typeId <= 0 || shopTypes.selectById(typeId) == null) {
+            throw new ResourceNotFoundException("商铺分类不存在");
+        }
     }
 
     @Override

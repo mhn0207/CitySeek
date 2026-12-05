@@ -29,9 +29,9 @@
       <div style="font-size: 12px;line-height: 12px">上传照片</div>
     </div>
     <div class="pic-list">
-      <div class="pic-box" v-for="(f,i) in fileList" :key="i">
+      <div class="pic-box" v-for="f in fileList" :key="f">
         <img :src="f" alt="">
-        <i class="el-icon-close" @click="deletePic(i)"></i>
+        <i class="el-icon-close" v-if="!deletingImages.includes(f)" @click="deletePic(f)"></i>
       </div>
     </div>
   </div>
@@ -84,6 +84,7 @@
       return {
         util,
         fileList: [], // 文件列表
+        deletingImages: [],
         params: {},
         showDialog: false, //
         shops: [], // 商户信息
@@ -106,6 +107,10 @@
         this.showDialog = false;
       },
       submitBlog() {
+        if (this.deletingImages.length) {
+          this.$message.warning("正在删除图片，请稍后发布");
+          return;
+        }
         let {...data} = this.params;
         data.images = this.fileList.join(",");
         data.shopId = this.selectedShop.id;
@@ -128,10 +133,13 @@
           .then(({data}) => this.fileList.push(data))
           .catch(this.$message.error);
       },
-      deletePic(i) {
-        axios.delete("/upload/blog", { params: {name: this.fileList[i]} })
-          .then(() => this.fileList.splice(i, 1))
+      deletePic(image) {
+        if (!this.fileList.includes(image) || this.deletingImages.includes(image)) return;
+        this.deletingImages.push(image);
+        return axios.delete("/upload/blog", {params: {name: image}})
+          .then(() => { this.fileList = this.fileList.filter(file => file !== image); })
           .catch(this.$message.error)
+          .finally(() => { this.deletingImages = this.deletingImages.filter(file => file !== image); });
       },
       checkLogin() {
         // 获取token

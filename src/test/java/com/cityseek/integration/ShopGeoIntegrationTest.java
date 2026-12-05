@@ -73,6 +73,7 @@ class ShopGeoIntegrationTest extends ContainerIntegrationTest {
         assertNotNull(redisTemplate.opsForGeo().position(SHOP_GEO_KEY + seed.getTypeId(), "1").get(0));
 
         int type = 9100;
+        registerCategories(type);
         List<Long> ids = new ArrayList<>();
         for (int i = 0; i < 7; i++) {
             ShopCreateRequest create = new ShopCreateRequest();
@@ -222,6 +223,7 @@ class ShopGeoIntegrationTest extends ContainerIntegrationTest {
     void repairsMissingCategoryIndexAfterShopWrite(String write) {
         int type = 9510;
         int sourceType = 9511;
+        registerCategories(type, sourceType);
         long first = 8_310_000L;
         String key = SHOP_GEO_KEY + type;
         List<Object[]> rows = new ArrayList<>();
@@ -339,6 +341,7 @@ class ShopGeoIntegrationTest extends ContainerIntegrationTest {
 
     @Test
     void nextDistanceQueryRepairsACommittedMoveAfterAnInterruptedProjection() {
+        registerCategories(9300, 9301);
         ShopCreateRequest create = new ShopCreateRequest();
         create.setName("projection recovery");
         create.setTypeId(9300L);
@@ -357,6 +360,7 @@ class ShopGeoIntegrationTest extends ContainerIntegrationTest {
 
     @Test
     void concurrentAdminMoveIsAppliedAfterTheNewIndexIsPublished() throws Exception {
+        registerCategories(9200, 9201);
         ShopCreateRequest create = new ShopCreateRequest();
         create.setName("concurrent move");
         create.setTypeId(9200L);
@@ -442,6 +446,7 @@ class ShopGeoIntegrationTest extends ContainerIntegrationTest {
 
     @Test
     void retriesCommittedCacheInvalidationsWithoutClearingANewerChange() {
+        registerCategories(98765);
         ShopCreateRequest create = new ShopCreateRequest();
         create.setTypeId(98765L);
         create.setName("before edit");
@@ -481,5 +486,11 @@ class ShopGeoIntegrationTest extends ContainerIntegrationTest {
         cacheInvalidation.retryPending();
         assertTrue(jdbc.queryForList(marker, String.class, id).isEmpty());
         assertEquals("third edit", ((Shop) shopService.queryById(id).getData()).getName());
+    }
+
+    private void registerCategories(int... typeIds) {
+        for (int typeId : typeIds) {
+            jdbc.update("INSERT IGNORE INTO tb_shop_type (id, name) VALUES (?, 'test category')", typeId);
+        }
     }
 }

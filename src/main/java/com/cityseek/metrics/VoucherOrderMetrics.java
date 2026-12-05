@@ -34,6 +34,7 @@ public class VoucherOrderMetrics {
                 "duplicate", rejectedCounter("duplicate"),
                 "not_started", rejectedCounter("not_started"),
                 "ended", rejectedCounter("ended"),
+                "not_ready", rejectedCounter("not_ready"),
                 "not_found", rejectedCounter("not_found"));
     }
 

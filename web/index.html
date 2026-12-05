@@ -48,6 +48,10 @@
         </div>
       </div>
     </div>
+    <button v-if="!hotBlogsExhausted" type="button" class="hot-load-more"
+            :disabled="hotBlogsLoading" @click="queryHotBlogsScroll">
+      {{hotBlogsLoading ? '加载中…' : blogs.length ? '加载更多' : '重新加载'}}
+    </button>
   </div>
   <foot-bar :active-btn="1"></foot-bar>
 </div>
@@ -59,10 +63,12 @@
 <script src="./js/footer.js"></script>
 <script>
 
+  const hotBlogPageSize = 10;
   const app = new Vue({
     el: "#app",
     data: {
-      isReachBottom: false,
+      hotBlogsLoading: false,
+      hotBlogsExhausted: false,
       types: [], // 类型列表
       blogs: [], // 播客列表
       current: 1,// blog的页码
@@ -82,15 +88,24 @@
             this.$message.error(err)
           })
       },
-      queryHotBlogsScroll() {
-        axios.get("/blog/hot", {params: {current: this.current}})
-          .then(({data}) => {
-            data.forEach(b => b.img = b.images.split(",")[0]);
-            this.blogs = this.blogs.concat(data);
-          })
-          .catch(err => {
-            this.$message.error(err)
-          })
+      async queryHotBlogsScroll() {
+        if (this.hotBlogsLoading || this.hotBlogsExhausted) return;
+        this.hotBlogsLoading = true;
+        try {
+          const {data} = await axios.get("/blog/hot", {params: {current: this.current}});
+          const seen = new Set(this.blogs.map(blog => blog.id));
+          for (const blog of data) {
+            if (seen.has(blog.id)) continue;
+            this.blogs.push({...blog, img: blog.images.split(",")[0]});
+            seen.add(blog.id);
+          }
+          this.current++;
+          this.hotBlogsExhausted = data.length < hotBlogPageSize;
+        } catch (error) {
+          this.$message.error(error);
+        } finally {
+          this.hotBlogsLoading = false;
+        }
       },
       addLike(b) {
         axios.put("/blog/like/" + b.id, null, {params: {liked: !b.isLike}})
@@ -113,17 +128,9 @@
           })
       },
       onScroll(e) {
-        let scrollTop = e.target.scrollTop;
-        let offsetHeight = e.target.offsetHeight;
-        let scrollHeight = e.target.scrollHeight;
-        if (scrollTop + offsetHeight > scrollHeight && !this.isReachBottom) {
-          this.isReachBottom = true
-
-          // 再次查询下一页数据
-          this.current++;
-          this.queryHotBlogsScroll();
-        } else {
-          this.isReachBottom = false
+        const {scrollTop, clientHeight, scrollHeight} = e.target;
+        if (scrollHeight - scrollTop - clientHeight <= 1) {
+          return this.queryHotBlogsScroll();
         }
       },
       toShopList(id, name) {

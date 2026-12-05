@@ -53,6 +53,19 @@ class AuthorizationIntegrationTest extends ContainerIntegrationTest {
     private LoginCodeSender loginCodeSender;
 
     @Test
+    void anonymousMissingImageReturnsNotFoundAndPrivateRoutesStillRequireLogin() throws Exception {
+        HttpClient client = HttpClient.newHttpClient();
+        String base = "http://127.0.0.1:" + port;
+        var body = HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8);
+        var missing = client.send(HttpRequest.newBuilder(URI.create(base + "/blogs/absent-image.png"))
+                .GET().build(), body);
+        assertEquals(404, missing.statusCode());
+        assertEquals("资源不存在", objectMapper.readTree(missing.body()).path("errorMsg").asText());
+        assertEquals(401, client.send(HttpRequest.newBuilder(URI.create(base + "/user/me"))
+                .GET().build(), body).statusCode());
+    }
+
+    @Test
     void publicReadinessWaitsForInitializationAndOnlyPublishesStatus() throws Exception {
         HttpClient client = HttpClient.newHttpClient();
         String base = "http://127.0.0.1:" + port + "/actuator/health";
@@ -143,6 +156,27 @@ class AuthorizationIntegrationTest extends ContainerIntegrationTest {
         assertEquals(0, ((Number) statistics.get("sold")).intValue());
         assertEquals(0, ((Number) statistics.get("comments")).intValue());
         assertEquals(0, ((Number) statistics.get("score")).intValue());
+    }
+
+    @Test
+    void rejectsAnUnknownShopCategoryWithoutChangingShopData() throws Exception {
+        String token = "invalid-shop-category-admin";
+        seedSession(token, 1L, UserRole.ADMIN);
+        String create = """
+                {"name":"invalid category shop","typeId":999999,"images":"/shop.jpg",
+                 "address":"test address","x":120.1,"y":30.2}
+                """;
+        assertEquals(404, postShop(token, create).statusCode());
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM tb_shop WHERE name = 'invalid category shop'", Integer.class));
+
+        var before = jdbcTemplate.queryForMap("SELECT name, type_id FROM tb_shop WHERE id = 1");
+        HttpRequest update = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/shop"))
+                .header("Authorization", token).header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString("{\"id\":1,\"typeId\":999999,\"name\":\"invalid rename\"}"))
+                .build();
+        assertEquals(404, HttpClient.newHttpClient().send(update, HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertEquals(before, jdbcTemplate.queryForMap("SELECT name, type_id FROM tb_shop WHERE id = 1"));
     }
 
     @Test

@@ -15,6 +15,7 @@ class VoucherOrderMetricsTest {
         metrics.request();
         metrics.accepted();
         metrics.rejected("out_of_stock");
+        metrics.rejected("not_ready");
         metrics.persisted();
         metrics.retry();
         metrics.compensated();
@@ -24,6 +25,7 @@ class VoucherOrderMetricsTest {
         assertEquals(1.0, registry.counter("cityseek.seckill.accepted").count());
         assertEquals(1.0, registry.counter(
                 "cityseek.seckill.rejected", "reason", "out_of_stock").count());
+        assertEquals(1.0, registry.get("cityseek.seckill.rejected").tag("reason", "not_ready").counter().count());
         assertEquals(1.0, registry.counter("cityseek.order.persisted").count());
         assertEquals(1.0, registry.counter("cityseek.order.retry").count());
         assertEquals(1.0, registry.counter("cityseek.order.compensated").count());

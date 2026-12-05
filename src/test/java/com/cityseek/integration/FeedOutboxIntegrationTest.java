@@ -118,6 +118,10 @@ class FeedOutboxIntegrationTest extends ContainerIntegrationTest {
         String inbox = FEED_KEY + viewer.getId();
         UserHolder.saveUser(viewer);
         try {
+            jdbcTemplate.update("""
+                    INSERT INTO tb_follow (user_id, follow_user_id)
+                    SELECT DISTINCT ?, user_id FROM tb_blog WHERE id IN (4, 5, 6)
+                    """, viewer.getId());
             for (String blogId : List.of("4", "5", "6")) {
                 redisTemplate.opsForZSet().add(inbox, blogId, 100);
             }
@@ -136,7 +140,54 @@ class FeedOutboxIntegrationTest extends ContainerIntegrationTest {
         } finally {
             UserHolder.removeUser();
             redisTemplate.delete(inbox);
+            jdbcTemplate.update("DELETE FROM tb_follow WHERE user_id = ?", viewer.getId());
         }
+    }
+
+    @Test
+    void unfollowHidesDeliveredNotesAndFilteredPagesKeepTheirCursor() {
+        long viewerId = 8;
+        String inbox = FEED_KEY + viewerId;
+        UserDTO viewer = new UserDTO();
+        viewer.setId(viewerId);
+        UserHolder.saveUser(viewer);
+        try {
+            assertTrue(follows.follow(1L, true).getSuccess());
+            assertTrue(follows.follow(2L, true).getSuccess());
+            for (long id = 99001; id <= 99033; id++) {
+                seedFeedNote(inbox, id, 1, 101);
+            }
+            seedFeedNote(inbox, 99034, 2, 100);
+            seedFeedNote(inbox, 99035, 2, 100);
+            ScrollResult before = (ScrollResult) blogService.queryBlogOfFollow(102L, 0).getData();
+            assertThat(before.getList()).extracting("id").containsExactly(99033L, 99032L);
+
+            assertTrue(follows.follow(1L, false).getSuccess());
+            assertEquals(35L, redisTemplate.opsForZSet().size(inbox));
+            ScrollResult filtered = (ScrollResult) blogService.queryBlogOfFollow(102L, 0).getData();
+            assertThat(filtered.getList()).isEmpty();
+            assertEquals(101L, filtered.getMinTime());
+            assertEquals(32, filtered.getOffset());
+            assertTrue(filtered.isHasMore());
+
+            ScrollResult remaining = (ScrollResult) blogService.queryBlogOfFollow(
+                    filtered.getMinTime(), filtered.getOffset()).getData();
+            assertThat(remaining.getList()).extracting("id").containsExactly(99035L, 99034L);
+            assertFalse(remaining.isHasMore());
+        } finally {
+            UserHolder.removeUser();
+            redisTemplate.delete(inbox);
+            jdbcTemplate.update("DELETE FROM tb_follow WHERE user_id = ? AND follow_user_id IN (1, 2)", viewerId);
+            jdbcTemplate.update("DELETE FROM tb_blog WHERE id BETWEEN 99001 AND 99035");
+        }
+    }
+
+    private void seedFeedNote(String inbox, long blogId, long authorId, long score) {
+        jdbcTemplate.update("""
+                INSERT INTO tb_blog (id, shop_id, user_id, title, images, content)
+                VALUES (?, 1, ?, 'feed filtering', '/shop.jpg', 'feed filtering')
+                """, blogId, authorId);
+        redisTemplate.opsForZSet().add(inbox, Long.toString(blogId), score);
     }
 
     @Test
